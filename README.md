@@ -1,19 +1,18 @@
-# 🌆 Live Travel VI — 3D Live Travel & Traffic Map
+# 🌆 Live Travel VI (v2.0) — 3D Live Travel, Navigation & Traffic App
 
-A **GTA VI–inspired 3D Live Travel & Traffic Map** built as a Progressive Web App (PWA) for both **Mobile** and **Web** users — hosted directly on GitHub Pages with zero paid API keys required.
+A **GTA VI–inspired 3D Live Travel & Traffic App** built for **Android (APK)**, **Mobile Web (PWA)**, and **Desktop**.
 
-## ✨ Features
-- **3D City & Buildings View:** Powered by MapLibre GL JS + OpenFreeMap with **Vice Night Neon** and **Daylight 3D** themes.
-- **Real-Time Live GPS Tracking:** Tracks your live location, speed (KM/H), compass heading, and trip distance.
-- **Auto Transport Mode Detection:** Automatically switches between **🚶 Walk**, **🏍️ Bike**, and **🏎️ Car** based on your live speed (with manual override).
-- **Live Surrounding Traffic:** Dynamic moving ambient vehicles around your route + optional **TomTom Real-Time Traffic Flow** overlay in Settings.
-- **GTA-Style Waypoints & Navigation:** Search any destination or tap anywhere on the map to plot a glowing live route with distance & ETA (via OSRM).
-- **Demo Ride Mode:** Test the full 3D follow-camera bike/car experience indoors before hitting the road.
-- **Mobile & Web Ready (PWA):** Installable on Android, iOS, and Desktop directly from GitHub Pages.
+## ✨ Features (v2.0)
+- **Turn-by-Turn Navigation + Voice Guidance:** Tap anywhere on the map or search any destination for glowing routes, turn icons, street names, ETA, and spoken directions.
+- **Real-Road Demo Ride:** Test the full 3D bike/car experience on actual streets with turn-by-turn voice alerts even indoors.
+- **Live Neon Breadcrumb Trail:** Glowing live path tracking behind you on the 3D map.
+- **Dynamic Speed-Adaptive GTA Camera & RPM Speedometer:** Auto **Walk / Bike / Car** mode detection, live max speed, trip timer, and compass heading.
+- **Multi-Type Ambient Live Traffic + Optional TomTom Overlay:** Cars, bikes, and vans moving around you, plus optional real-time road congestion in Settings.
+- **One-Tap Live Location Sharing & Screen Wake Lock:** Share your live GPS coordinates and keep the screen awake while riding.
 
-## 🚀 Live Deployment (GitHub Pages)
-1. Go to **Repository Settings → Pages**.
-2. Under **Build and deployment**, select **Deploy from a branch**.
-3. Choose `main` branch and `/ (root)` folder, then click **Save**.
-4. Open your live app at:
-   `https://wa7181633-rgb.github.io/live-travel/`
+## 📱 Download Android APK
+- **GitHub Releases:** https://github.com/wa7181633-rgb/live-travel/releases
+- **GitHub Actions Artifacts:** https://github.com/wa7181633-rgb/live-travel/actions
+
+## 🌐 Live Web App
+https://wa7181633-rgb.github.io/live-travel/
