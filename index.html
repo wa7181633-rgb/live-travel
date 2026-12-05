@@ -3,188 +3,234 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#090b14" />
+  <meta name="theme-color" content="#07090f" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>Live Travel VI — Advanced 3D Live Map &amp; Traffic</title>
+  <title>Live Travel 3D — Real-Time Navigation &amp; Traffic</title>
 
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="apple-touch-icon" href="icon.svg" />
 
-  <!-- MapLibre GL JS -->
+  <!-- MapLibre GL JS v4.7 (3D Buildings + Atmospheric Sky/Fog + Vector Roads) -->
   <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 
-  <!-- Fonts -->
+  <!-- Three.js (Real 3D Vehicle Models & Road-Snapped 3D Traffic Layer) -->
+  <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
+
+  <!-- Clean Automotive Typography -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@600;700;800&display=swap" rel="stylesheet" />
 
   <link rel="stylesheet" href="css/style.css" />
 </head>
-<body class="theme-vice">
-  <!-- 3D Map Container -->
+<body>
+  <!-- Fullscreen 3D WebGL Map -->
   <div id="map"></div>
 
-  <!-- Top Bar HUD -->
-  <header class="hud-top">
-    <div class="brand-card glass">
-      <div class="status-dot" id="gps-dot"></div>
-      <div class="brand-info">
-        <span class="brand-title">LIVE TRAVEL <span class="accent">VI</span></span>
-        <span class="gps-status" id="gps-status">Locking GPS...</span>
+  <!-- Top Navigation & Search Bar -->
+  <header class="top-hud">
+    <div class="search-shell surface">
+      <div class="live-indicator" id="gps-indicator" title="GPS Status">
+        <span class="pulse-ring"></span>
+        <span class="pulse-core"></span>
       </div>
-    </div>
 
-    <div class="search-box glass">
       <input
         type="text"
         id="search-input"
-        placeholder="Search place or tap map for route..."
+        placeholder="Search destination or tap any road..."
         autocomplete="off"
+        spellcheck="false"
       />
-      <button id="search-btn" title="Search" aria-label="Search">🔍</button>
+
+      <button class="icon-action" id="btn-search" aria-label="Search">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      </button>
     </div>
 
-    <div class="top-actions">
-      <button class="icon-btn glass active" id="btn-voice" title="Voice Navigation">🔊</button>
-      <button class="icon-btn glass" id="btn-share" title="Share Live Location">📡</button>
-      <button class="icon-btn glass" id="btn-theme" title="Switch Map Theme">🌃</button>
-      <button class="icon-btn glass" id="btn-settings" title="Settings">⚙️</button>
+    <div class="quick-bar">
+      <button class="pill-btn surface active" id="btn-voice" title="Voice Guidance">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+      </button>
+
+      <button class="pill-btn surface" id="btn-layers" title="Map Style (Night / Day / Satellite)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+      </button>
+
+      <button class="pill-btn surface" id="btn-share" title="Share Live Location">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+      </button>
+
+      <button class="pill-btn surface" id="btn-settings" title="Settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      </button>
     </div>
   </header>
 
   <!-- Search Results Dropdown -->
-  <div id="search-results" class="search-results glass hidden"></div>
+  <div id="search-results" class="search-dropdown surface hidden"></div>
 
-  <!-- Turn-by-Turn Navigation Banner -->
-  <div id="nav-banner" class="nav-banner glass hidden">
-    <div class="nav-turn-icon" id="nav-turn-icon">⬆️</div>
-    <div class="nav-details">
-      <div class="nav-instruction" id="nav-instruction">Proceed to route</div>
-      <div class="nav-meta">
-        <span id="nav-step-dist">-- m</span>
-        <span>•</span>
-        <span id="route-distance">-- km</span>
-        <span>•</span>
-        <span id="route-eta">-- min</span>
-      </div>
+  <!-- Layer Switcher Popover -->
+  <div id="layer-popover" class="layer-popover surface hidden">
+    <div class="popover-title">MAP RENDERER</div>
+    <div class="layer-grid">
+      <button class="layer-option active" data-style="night">
+        <span class="swatch swatch-night"></span>
+        <span>3D Night</span>
+      </button>
+      <button class="layer-option" data-style="day">
+        <span class="swatch swatch-day"></span>
+        <span>3D Day</span>
+      </button>
+      <button class="layer-option" data-style="satellite">
+        <span class="swatch swatch-sat"></span>
+        <span>Satellite</span>
+      </button>
     </div>
-    <button id="btn-clear-route" class="clear-route-btn" title="End Navigation">✕</button>
   </div>
 
-  <!-- Mode Selector Pill (Auto / Walk / Bike / Car) -->
-  <div class="mode-bar glass">
-    <button class="mode-btn active" data-mode="auto" title="Auto Detect">⚡ Auto</button>
-    <button class="mode-btn" data-mode="walk" title="Walking">🚶 Walk</button>
-    <button class="mode-btn" data-mode="bike" title="Bike">🏍️ Bike</button>
-    <button class="mode-btn" data-mode="car" title="Car">🏎️ Car</button>
+  <!-- Turn-by-Turn Automotive Navigation Card -->
+  <div id="nav-card" class="nav-card surface hidden">
+    <div class="nav-maneuver" id="nav-icon">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+    </div>
+    <div class="nav-copy">
+      <div class="nav-primary" id="nav-instruction">Continue straight</div>
+      <div class="nav-sub">
+        <span id="nav-step-dist">0 m</span>
+        <span class="dot"></span>
+        <span id="nav-total-dist">0.0 km</span>
+        <span class="dot"></span>
+        <span id="nav-eta">0 min</span>
+      </div>
+    </div>
+    <button class="nav-close" id="btn-clear-route" title="End Navigation">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+    </button>
   </div>
 
-  <!-- Bottom Left: GTA VI Speedometer & Advanced Telemetry -->
-  <section class="hud-bottom-left glass">
-    <div class="speed-block">
-      <div class="speed-value" id="speed-value">0</div>
-      <div class="speed-unit">KM/H</div>
-      <div class="rpm-bar">
-        <div class="rpm-fill" id="rpm-fill"></div>
+  <!-- Current Road Name & Live Status Pill -->
+  <div class="road-pill surface" id="road-pill">
+    <span class="road-badge" id="gps-badge">GPS READY</span>
+    <span class="road-name" id="current-road">Detecting road...</span>
+  </div>
+
+  <!-- Right Floating Camera & Simulation Controls -->
+  <aside class="right-controls">
+    <button class="ctrl-btn surface" id="btn-compass" title="Reset North">
+      <svg id="compass-needle" viewBox="0 0 24 24" fill="none">
+        <polygon points="12 2 15.5 12 12 10 8.5 12" fill="#ef4444"/>
+        <polygon points="12 22 15.5 12 12 14 8.5 12" fill="#94a3b8"/>
+      </svg>
+    </button>
+
+    <button class="ctrl-btn surface active" id="btn-recenter" title="Lock Follow Camera">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/></svg>
+    </button>
+
+    <button class="ctrl-btn surface active" id="btn-tilt" title="Toggle 3D / 2D Perspective">
+      <span class="ctrl-label" id="tilt-label">3D</span>
+    </button>
+
+    <button class="ctrl-btn surface active" id="btn-traffic" title="Toggle Road-Snapped 3D Traffic">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="7" rx="2"/><path d="M5 11 7 6h10l2 5"/><circle cx="7.5" cy="18" r="1.5"/><circle cx="16.5" cy="18" r="1.5"/></svg>
+    </button>
+
+    <button class="ctrl-btn surface demo-trigger" id="btn-demo" title="Start Live Street Drive Simulation">
+      <svg id="demo-icon" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+    </button>
+  </aside>
+
+  <!-- Bottom Automotive Cockpit Dashboard -->
+  <footer class="cockpit surface">
+    <div class="speed-cluster">
+      <div class="speed-readout">
+        <span class="speed-num" id="speed-value">0</span>
+        <span class="speed-unit">KM/H</span>
+      </div>
+      <div class="speed-bar-track">
+        <div class="speed-bar-fill" id="speed-bar"></div>
       </div>
     </div>
 
-    <div class="telemetry-divider"></div>
+    <div class="cockpit-divider"></div>
 
-    <div class="telemetry-grid">
-      <div class="tele-item">
-        <span class="tele-label">MODE</span>
-        <span class="tele-val" id="active-mode-label">🚶 WALK</span>
+    <div class="vehicle-selector" role="group" aria-label="Vehicle Mode">
+      <button class="veh-btn active" data-mode="auto">Auto</button>
+      <button class="veh-btn" data-mode="walk">Walk</button>
+      <button class="veh-btn" data-mode="bike">Bike</button>
+      <button class="veh-btn" data-mode="car">Car</button>
+    </div>
+
+    <div class="cockpit-divider hide-sm"></div>
+
+    <div class="metrics-strip">
+      <div class="metric">
+        <span class="metric-label">ACTIVE</span>
+        <span class="metric-val" id="active-mode-val">BIKE 3D</span>
       </div>
-      <div class="tele-item">
-        <span class="tele-label">HEADING</span>
-        <span class="tele-val" id="heading-val">N 0°</span>
+      <div class="metric">
+        <span class="metric-label">TRIP</span>
+        <span class="metric-val" id="trip-dist-val">0.00 km</span>
       </div>
-      <div class="tele-item">
-        <span class="tele-label">TRIP</span>
-        <span class="tele-val" id="trip-distance">0.00 km</span>
+      <div class="metric">
+        <span class="metric-label">TRAFFIC</span>
+        <span class="metric-val accent-green" id="traffic-val">SYNCING</span>
       </div>
-      <div class="tele-item">
-        <span class="tele-label">MAX SPD</span>
-        <span class="tele-val neon-pink" id="max-speed">0 km/h</span>
-      </div>
-      <div class="tele-item">
-        <span class="tele-label">TIME</span>
-        <span class="tele-val" id="trip-timer">00:00</span>
-      </div>
-      <div class="tele-item">
-        <span class="tele-label">TRAFFIC</span>
-        <span class="tele-val neon-green" id="traffic-count">LIVE</span>
+      <div class="metric hide-xs">
+        <span class="metric-label">MAX</span>
+        <span class="metric-val" id="max-speed-val">0</span>
       </div>
     </div>
-  </section>
-
-  <!-- Bottom Right: Floating Action Controls -->
-  <section class="hud-bottom-right">
-    <button class="fab-btn glass" id="btn-demo" title="Start Real-Road Demo Ride">
-      <span class="fab-icon">▶</span>
-      <span class="fab-text" id="demo-label">Road Demo</span>
-    </button>
-    <button class="fab-btn glass active" id="btn-trail" title="Toggle Neon Breadcrumb Trail">
-      <span class="fab-icon">✨</span>
-      <span class="fab-text">Trail</span>
-    </button>
-    <button class="fab-btn glass active" id="btn-follow" title="Follow Camera">
-      <span class="fab-icon">🎯</span>
-      <span class="fab-text">Follow</span>
-    </button>
-    <button class="fab-btn glass active" id="btn-3d" title="Toggle 3D Perspective">
-      <span class="fab-icon">🏙️</span>
-      <span class="fab-text">3D View</span>
-    </button>
-  </section>
+  </footer>
 
   <!-- Settings Modal -->
-  <div id="settings-modal" class="modal hidden">
-    <div class="modal-card glass">
-      <div class="modal-header">
-        <h2>⚙️ Live Travel VI Settings</h2>
-        <button id="btn-close-settings" class="close-btn">✕</button>
+  <div id="settings-modal" class="modal-backdrop hidden">
+    <div class="modal-panel surface">
+      <div class="modal-head">
+        <h2>Live Travel 3D Settings</h2>
+        <button class="icon-action" id="btn-close-settings" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
       </div>
-      <div class="modal-body">
-        <div class="setting-row">
-          <label for="toggle-ambient-traffic">Live 3D Ambient Traffic Vehicles</label>
-          <input type="checkbox" id="toggle-ambient-traffic" checked />
+
+      <div class="modal-content">
+        <label class="toggle-row">
+          <span>3D Road-Snapped Live Traffic</span>
+          <input type="checkbox" id="opt-traffic" checked />
+        </label>
+        <label class="toggle-row">
+          <span>3D Extruded City Buildings</span>
+          <input type="checkbox" id="opt-buildings" checked />
+        </label>
+        <label class="toggle-row">
+          <span>Live Travel Breadcrumb Trail</span>
+          <input type="checkbox" id="opt-trail" checked />
+        </label>
+        <label class="toggle-row">
+          <span>Keep Screen Awake While Riding</span>
+          <input type="checkbox" id="opt-wakelock" checked />
+        </label>
+
+        <div class="input-group">
+          <label for="opt-tomtom">TomTom Real-Time Congestion Overlay (Optional API Key)</label>
+          <input type="text" id="opt-tomtom" placeholder="Paste free TomTom key for live red/green traffic flow" />
+          <small>Built-in 3D road-snapped traffic works automatically without any API key.</small>
         </div>
-        <div class="setting-row">
-          <label for="toggle-3d-buildings">3D Extruded Buildings</label>
-          <input type="checkbox" id="toggle-3d-buildings" checked />
-        </div>
-        <div class="setting-row">
-          <label for="toggle-sfx">GTA HUD Sound Effects</label>
-          <input type="checkbox" id="toggle-sfx" checked />
-        </div>
-        <div class="setting-row">
-          <label for="toggle-wakelock">Keep Screen Awake While Riding</label>
-          <input type="checkbox" id="toggle-wakelock" checked />
-        </div>
-        <div class="setting-group">
-          <label for="tomtom-key">Real-Time Road Congestion (Optional TomTom API Key)</label>
-          <input
-            type="text"
-            id="tomtom-key"
-            placeholder="Paste free TomTom API key..."
-          />
-          <small>Adds live red/yellow/green road traffic flow directly on streets.</small>
-        </div>
-        <div class="setting-actions">
-          <button id="btn-save-settings" class="primary-btn">Save &amp; Apply</button>
-          <button id="btn-reset-trip" class="secondary-btn">Reset Trip</button>
+
+        <div class="modal-actions">
+          <button class="btn-primary" id="btn-save-settings">Apply Changes</button>
+          <button class="btn-secondary" id="btn-reset-trip">Reset Trip</button>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- Toast Notification -->
-  <div id="toast" class="toast hidden"></div>
+  <!-- Minimal Toast -->
+  <div id="toast" class="toast surface hidden"></div>
 
   <script src="js/app.js"></script>
 </body>

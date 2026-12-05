@@ -1,4 +1,4 @@
-const CACHE_NAME = 'live-travel-vi-v2';
+const CACHE_NAME = 'live-travel-3d-v3';
 const ASSETS = [
   './',
   './index.html',
@@ -9,9 +9,7 @@ const ASSETS = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS))
-  );
+  event.waitUntil(caches.open(CACHE_NAME).then((c) => c.addAll(ASSETS)));
   self.skipWaiting();
 });
 
@@ -31,7 +29,7 @@ self.addEventListener('fetch', (event) => {
       .then((res) => {
         if (res.ok && event.request.url.startsWith(self.location.origin)) {
           const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          caches.open(CACHE_NAME).then((c) => c.put(event.request, clone));
         }
         return res;
       })

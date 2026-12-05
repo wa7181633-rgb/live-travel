@@ -1,247 +1,786 @@
-// Live Travel VI (v2.0) — Advanced GTA VI 3D Live Travel, Turn-by-Turn Navigation & Traffic Engine
+/*
+ * Live Travel 3D (v3.0 Pro)
+ * - Real 3D WebGL Vehicle Models (Three.js custom layer inside MapLibre depth buffer)
+ * - Road-Snapped 3D Live Traffic extracted directly from live vector road tiles (zero off-road cars)
+ * - Atmospheric 3D Sky & Horizon Fog + 3D Extruded Buildings + Satellite Hybrid mode
+ * - Real-Time GPS + Smooth 60fps Interpolation + OSRM Turn-by-Turn Voice Navigation
+ */
 
-const DEFAULT_CENTER = [67.065, 24.926]; // Karachi fallback until live GPS locks
+const DEFAULT_POS = [67.065, 24.926]; // Karachi fallback until live GPS locks
+
+const MAP_STYLES = {
+  night: 'https://tiles.openfreemap.org/styles/dark',
+  day: 'https://tiles.openfreemap.org/styles/liberty',
+  satellite: {
+    version: 8,
+    sources: {
+      'esri-sat': {
+        type: 'raster',
+        tiles: [
+          'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        ],
+        tileSize: 256,
+        attribution: 'Esri World Imagery',
+      },
+      'openmaptiles-labels': {
+        type: 'vector',
+        url: 'https://tiles.openfreemap.org/planet',
+      },
+    },
+    layers: [
+      { id: 'satellite-base', type: 'raster', source: 'esri-sat' },
+      {
+        id: 'sat-roads',
+        type: 'line',
+        source: 'openmaptiles-labels',
+        'source-layer': 'transportation',
+        paint: {
+          'line-color': 'rgba(255, 255, 255, 0.28)',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 12, 1, 17, 4],
+        },
+      },
+    ],
+  },
+};
 
 const state = {
   map: null,
-  playerMarker: null,
-  waypointMarker: null,
-  currentPos: [...DEFAULT_CENTER],
-  lastPos: null,
+  styleKey: 'night',
+  pos: [...DEFAULT_POS],
+  renderPos: [...DEFAULT_POS],
+  lastGpsPos: null,
   heading: 0,
+  renderHeading: 0,
   speedKmh: 0,
   maxSpeedKmh: 0,
-  tripDistanceKm: 0,
-  tripStartTime: Date.now(),
-  selectedMode: 'auto',
-  activeMode: 'walk',
+  tripKm: 0,
+  selectedMode: 'auto', // auto | walk | bike | car
+  activeMode: 'bike',
   followCamera: true,
   is3D: true,
-  showTrail: true,
-  trailCoords: [],
   voiceEnabled: true,
-  sfxEnabled: true,
+  trafficEnabled: true,
+  buildingsEnabled: true,
+  trailEnabled: true,
   wakeLockEnabled: true,
-  wakeLockSentinel: null,
-  theme: 'vice', // vice | day
-  ambientTrafficEnabled: true,
-  buildings3DEnabled: true,
-  tomtomKey: localStorage.getItem('lt_tomtom_key') || '',
-  trafficVehicles: [],
-  trafficAnimFrame: null,
-  watchId: null,
+  wakeLock: null,
+  tomtomKey: localStorage.getItem('lt3_tomtom_key') || '',
   gpsLocked: false,
 
-  // Active Navigation Route
+  // Trail & Navigation
+  trailCoords: [],
   routeCoords: [],
   routeSteps: [],
-  currentStepIndex: 0,
+  stepIdx: 0,
   lastSpokenStep: -1,
+  waypointMarker: null,
 
-  // Real-Road Demo Ride
+  // Live Road-Snapped 3D Traffic
+  roadPaths: [], // array of { coords: [[lng,lat],...], name: string }
+  trafficAgents: [], // { path, segIdx, t, speedMps, type, color, lng, lat, heading, mesh }
+  lastRoadScan: 0,
+
+  // Real-Road Demo Simulation
   demoRunning: false,
-  demoTimer: null,
-  demoRouteIndex: 0,
+  demoIdx: 0,
+  demoT: 0,
+
+  // Three.js 3D Scene
+  three: {
+    scene: null,
+    camera: null,
+    renderer: null,
+    playerGroup: null,
+    playerModels: {},
+    trafficGroup: null,
+    lastFrameTime: performance.now(),
+  },
 };
 
-const THEMES = {
-  vice: 'https://tiles.openfreemap.org/styles/dark',
-  day: 'https://tiles.openfreemap.org/styles/liberty',
-};
-
+// DOM References
 const el = {
-  gpsDot: document.getElementById('gps-dot'),
-  gpsStatus: document.getElementById('gps-status'),
-  speedValue: document.getElementById('speed-value'),
-  rpmFill: document.getElementById('rpm-fill'),
-  activeModeLabel: document.getElementById('active-mode-label'),
-  headingVal: document.getElementById('heading-val'),
-  tripDistance: document.getElementById('trip-distance'),
-  maxSpeed: document.getElementById('max-speed'),
-  tripTimer: document.getElementById('trip-timer'),
-  trafficCount: document.getElementById('traffic-count'),
+  gpsIndicator: document.getElementById('gps-indicator'),
+  gpsBadge: document.getElementById('gps-badge'),
+  currentRoad: document.getElementById('current-road'),
   searchInput: document.getElementById('search-input'),
-  searchBtn: document.getElementById('search-btn'),
+  btnSearch: document.getElementById('btn-search'),
   searchResults: document.getElementById('search-results'),
-  navBanner: document.getElementById('nav-banner'),
-  navTurnIcon: document.getElementById('nav-turn-icon'),
+  btnVoice: document.getElementById('btn-voice'),
+  btnLayers: document.getElementById('btn-layers'),
+  layerPopover: document.getElementById('layer-popover'),
+  btnShare: document.getElementById('btn-share'),
+  btnSettings: document.getElementById('btn-settings'),
+  navCard: document.getElementById('nav-card'),
+  navIcon: document.getElementById('nav-icon'),
   navInstruction: document.getElementById('nav-instruction'),
   navStepDist: document.getElementById('nav-step-dist'),
-  routeDistance: document.getElementById('route-distance'),
-  routeEta: document.getElementById('route-eta'),
+  navTotalDist: document.getElementById('nav-total-dist'),
+  navEta: document.getElementById('nav-eta'),
   btnClearRoute: document.getElementById('btn-clear-route'),
+  btnCompass: document.getElementById('btn-compass'),
+  compassNeedle: document.getElementById('compass-needle'),
+  btnRecenter: document.getElementById('btn-recenter'),
+  btnTilt: document.getElementById('btn-tilt'),
+  tiltLabel: document.getElementById('tilt-label'),
+  btnTraffic: document.getElementById('btn-traffic'),
   btnDemo: document.getElementById('btn-demo'),
-  demoLabel: document.getElementById('demo-label'),
-  btnTrail: document.getElementById('btn-trail'),
-  btnFollow: document.getElementById('btn-follow'),
-  btn3D: document.getElementById('btn-3d'),
-  btnVoice: document.getElementById('btn-voice'),
-  btnShare: document.getElementById('btn-share'),
-  btnTheme: document.getElementById('btn-theme'),
-  btnSettings: document.getElementById('btn-settings'),
+  demoIcon: document.getElementById('demo-icon'),
+  speedValue: document.getElementById('speed-value'),
+  speedBar: document.getElementById('speed-bar'),
+  activeModeVal: document.getElementById('active-mode-val'),
+  tripDistVal: document.getElementById('trip-dist-val'),
+  trafficVal: document.getElementById('traffic-val'),
+  maxSpeedVal: document.getElementById('max-speed-val'),
   settingsModal: document.getElementById('settings-modal'),
   btnCloseSettings: document.getElementById('btn-close-settings'),
   btnSaveSettings: document.getElementById('btn-save-settings'),
   btnResetTrip: document.getElementById('btn-reset-trip'),
-  toggleAmbient: document.getElementById('toggle-ambient-traffic'),
-  toggle3DBuildings: document.getElementById('toggle-3d-buildings'),
-  toggleSfx: document.getElementById('toggle-sfx'),
-  toggleWakeLock: document.getElementById('toggle-wakelock'),
-  tomtomKeyInput: document.getElementById('tomtom-key'),
+  optTraffic: document.getElementById('opt-traffic'),
+  optBuildings: document.getElementById('opt-buildings'),
+  optTrail: document.getElementById('opt-trail'),
+  optWakeLock: document.getElementById('opt-wakelock'),
+  optTomtom: document.getElementById('opt-tomtom'),
   toast: document.getElementById('toast'),
 };
-
-// Lightweight GTA-Style Web Audio Synth SFX
-let audioCtx = null;
-function playSfx(type = 'click') {
-  if (!state.sfxEnabled) return;
-  try {
-    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    osc.connect(gain);
-    gain.connect(audioCtx.destination);
-
-    const now = audioCtx.currentTime;
-    if (type === 'waypoint') {
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(520, now);
-      osc.frequency.exponentialRampToValueAtTime(880, now + 0.14);
-      gain.gain.setValueAtTime(0.08, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
-      osc.start(now);
-      osc.stop(now + 0.18);
-    } else if (type === 'alert') {
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(660, now);
-      osc.frequency.setValueAtTime(990, now + 0.08);
-      gain.gain.setValueAtTime(0.07, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
-      osc.start(now);
-      osc.stop(now + 0.22);
-    } else {
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(420, now);
-      gain.gain.setValueAtTime(0.04, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
-      osc.start(now);
-      osc.stop(now + 0.06);
-    }
-  } catch {}
-}
-
-// Voice Guidance (Web Speech API)
-function speak(text) {
-  if (!state.voiceEnabled || !('speechSynthesis' in window)) return;
-  try {
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(text);
-    utter.rate = 1.05;
-    utter.pitch = 1.0;
-    utter.lang = 'en-US';
-    window.speechSynthesis.speak(utter);
-  } catch {}
-}
-
-// Screen Wake Lock (keeps phone screen ON during bike rides)
-async function requestWakeLock() {
-  if (!state.wakeLockEnabled || !('wakeLock' in navigator)) return;
-  try {
-    state.wakeLockSentinel = await navigator.wakeLock.request('screen');
-  } catch {}
-}
-
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && state.wakeLockEnabled) {
-    requestWakeLock();
-  }
-});
 
 function showToast(msg) {
   el.toast.textContent = msg;
   el.toast.classList.remove('hidden');
   clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => el.toast.classList.add('hidden'), 3200);
+  showToast._t = setTimeout(() => el.toast.classList.add('hidden'), 3000);
 }
 
-// Initialize MapLibre 3D Map
+function speak(text) {
+  if (!state.voiceEnabled || !('speechSynthesis' in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = 1.04;
+    u.lang = 'en-US';
+    window.speechSynthesis.speak(u);
+  } catch {}
+}
+
+// ============================================================
+// 1. PROCEDURAL 3D VEHICLE BUILDERS (THREE.JS)
+// Coordinate convention: Front faces -Y (North), Right is +X, Up is +Z
+// ============================================================
+
+function createCarMesh(bodyColor = 0x3b82f6, isPlayer = false) {
+  const group = new THREE.Group();
+
+  // Soft Ground Shadow
+  const shadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.6, 5.2),
+    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.42, depthWrite: false })
+  );
+  shadow.position.z = 0.04;
+  group.add(shadow);
+
+  // Chassis
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: bodyColor,
+    metalness: 0.65,
+    roughness: 0.25,
+  });
+  const chassis = new THREE.Mesh(new THREE.BoxGeometry(2.0, 4.5, 0.72), bodyMat);
+  chassis.position.z = 0.58;
+  group.add(chassis);
+
+  // Cabin / Glass Roof
+  const cabinMat = new THREE.MeshStandardMaterial({
+    color: 0x0f172a,
+    metalness: 0.9,
+    roughness: 0.1,
+  });
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.72, 2.25, 0.62), cabinMat);
+  cabin.position.set(0, 0.2, 1.18);
+  group.add(cabin);
+
+  // Headlights (Front = -Y)
+  const headMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe });
+  [-0.65, 0.65].forEach((x) => {
+    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.14, 0.22), headMat);
+    hl.position.set(x, -2.26, 0.62);
+    group.add(hl);
+  });
+
+  // Tail Lights (Rear = +Y)
+  const tailMat = new THREE.MeshBasicMaterial({ color: 0xff2244 });
+  const tailBar = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.12, 0.18), tailMat);
+  tailBar.position.set(0, 2.26, 0.68);
+  group.add(tailBar);
+
+  // Player Headlight Cone on Road
+  if (isPlayer) {
+    const cone = new THREE.Mesh(
+      new THREE.PlaneGeometry(5.4, 14),
+      new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.22,
+        depthWrite: false,
+      })
+    );
+    cone.position.set(0, -9.2, 0.08);
+    group.add(cone);
+
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(2.8, 3.25, 32),
+      new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.65,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    ring.position.z = 0.06;
+    group.add(ring);
+  }
+
+  return group;
+}
+
+function createBikeMesh(bodyColor = 0x06b6d4, isPlayer = false) {
+  const group = new THREE.Group();
+
+  const shadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.4, 3.0),
+    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.4, depthWrite: false })
+  );
+  shadow.position.z = 0.04;
+  group.add(shadow);
+
+  // Wheels
+  const wheelMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.8 });
+  const wheelGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.28, 12);
+  wheelGeo.rotateZ(Math.PI / 2);
+  [-0.85, 0.85].forEach((y) => {
+    const w = new THREE.Mesh(wheelGeo, wheelMat);
+    w.position.set(0, y, 0.42);
+    group.add(w);
+  });
+
+  // Sport Bike Fairing
+  const fairing = new THREE.Mesh(
+    new THREE.BoxGeometry(0.68, 2.1, 0.65),
+    new THREE.MeshStandardMaterial({ color: bodyColor, metalness: 0.7, roughness: 0.25 })
+  );
+  fairing.position.set(0, -0.05, 0.82);
+  group.add(fairing);
+
+  // Rider Torso & Helmet
+  const rider = new THREE.Mesh(
+    new THREE.BoxGeometry(0.62, 0.65, 0.78),
+    new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.5 })
+  );
+  rider.position.set(0, 0.2, 1.45);
+  group.add(rider);
+
+  const helmet = new THREE.Mesh(
+    new THREE.SphereGeometry(0.28, 12, 12),
+    new THREE.MeshStandardMaterial({ color: 0xf8fafc, metalness: 0.5, roughness: 0.2 })
+  );
+  helmet.position.set(0, 0.1, 2.02);
+  group.add(helmet);
+
+  // Headlight & Tail
+  const hl = new THREE.Mesh(
+    new THREE.BoxGeometry(0.32, 0.14, 0.22),
+    new THREE.MeshBasicMaterial({ color: 0xe0f2fe })
+  );
+  hl.position.set(0, -1.14, 0.92);
+  group.add(hl);
+
+  const tl = new THREE.Mesh(
+    new THREE.BoxGeometry(0.34, 0.12, 0.16),
+    new THREE.MeshBasicMaterial({ color: 0xff2244 })
+  );
+  tl.position.set(0, 1.04, 0.95);
+  group.add(tl);
+
+  if (isPlayer) {
+    const cone = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.8, 11),
+      new THREE.MeshBasicMaterial({
+        color: 0x06b6d4,
+        transparent: true,
+        opacity: 0.24,
+        depthWrite: false,
+      })
+    );
+    cone.position.set(0, -6.8, 0.08);
+    group.add(cone);
+
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(2.0, 2.4, 32),
+      new THREE.MeshBasicMaterial({
+        color: 0x06b6d4,
+        transparent: true,
+        opacity: 0.75,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    ring.position.z = 0.06;
+    group.add(ring);
+  }
+
+  return group;
+}
+
+function createWalkerMesh() {
+  const group = new THREE.Group();
+
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(1.4, 1.85, 32),
+    new THREE.MeshBasicMaterial({
+      color: 0x10b981,
+      transparent: true,
+      opacity: 0.8,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    })
+  );
+  ring.position.z = 0.06;
+  group.add(ring);
+
+  const body = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.45, 0.55, 1.5, 14),
+    new THREE.MeshStandardMaterial({ color: 0x3b82f6, roughness: 0.4 })
+  );
+  body.rotation.x = Math.PI / 2;
+  body.position.z = 0.85;
+  group.add(body);
+
+  const head = new THREE.Mesh(
+    new THREE.SphereGeometry(0.38, 14, 14),
+    new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.3 })
+  );
+  head.position.z = 1.9;
+  group.add(head);
+
+  // Direction Chevron
+  const arrow = new THREE.Mesh(
+    new THREE.ConeGeometry(0.55, 1.2, 3),
+    new THREE.MeshBasicMaterial({ color: 0x10b981 })
+  );
+  arrow.rotation.x = Math.PI;
+  arrow.position.set(0, -2.2, 0.25);
+  group.add(arrow);
+
+  return group;
+}
+
+// ============================================================
+// 2. THREE.JS CUSTOM 3D LAYER INSIDE MAPLIBRE DEPTH BUFFER
+// ============================================================
+
+function createThreeDLayer() {
+  return {
+    id: 'three-3d-vehicles',
+    type: 'custom',
+    renderingMode: '3d',
+
+    onAdd(map, gl) {
+      const t = state.three;
+      t.camera = new THREE.Camera();
+      t.scene = new THREE.Scene();
+
+      // Dual-angle realistic sunlight + ambient fill
+      const hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 1.35);
+      t.scene.add(hemi);
+
+      const dir1 = new THREE.DirectionalLight(0xffffff, 1.4);
+      dir1.position.set(40, -60, 120);
+      t.scene.add(dir1);
+
+      const dir2 = new THREE.DirectionalLight(0x93c5fd, 0.7);
+      dir2.position.set(-50, 70, 80);
+      t.scene.add(dir2);
+
+      // Player 3D Models
+      t.playerGroup = new THREE.Group();
+      t.playerModels = {
+        walk: createWalkerMesh(),
+        bike: createBikeMesh(0x06b6d4, true),
+        car: createCarMesh(0x3b82f6, true),
+      };
+      Object.values(t.playerModels).forEach((m) => t.playerGroup.add(m));
+      t.scene.add(t.playerGroup);
+
+      // Traffic Group
+      t.trafficGroup = new THREE.Group();
+      t.scene.add(t.trafficGroup);
+
+      // Re-attach existing traffic meshes if style switched
+      state.trafficAgents.forEach((a) => {
+        if (a.mesh) t.trafficGroup.add(a.mesh);
+      });
+
+      t.renderer = new THREE.WebGLRenderer({
+        canvas: map.getCanvas(),
+        context: gl,
+        antialias: true,
+      });
+      t.renderer.autoClear = false;
+    },
+
+    render(gl, matrix) {
+      const t = state.three;
+      if (!t.renderer || !t.scene) return;
+
+      const now = performance.now();
+      const dt = Math.min(0.1, (now - t.lastFrameTime) / 1000);
+      t.lastFrameTime = now;
+
+      // Advance live simulation & road-snapped 3D traffic at 60fps
+      stepDemoSimulation(dt);
+      stepRoadTraffic(dt);
+      smoothPlayerInterpolation(dt);
+
+      // Local floating-point origin at current map center (zero jitter)
+      const center = state.map.getCenter();
+      const origin = maplibregl.MercatorCoordinate.fromLngLat([center.lng, center.lat], 0);
+      const scale = origin.meterInMercatorCoordinateUnits();
+
+      // Dynamic visual scale so 3D vehicles remain crisp at wider zooms
+      const zoom = state.map.getZoom();
+      const zoomBoost = zoom < 16.5 ? Math.pow(1.45, 16.5 - zoom) : 1.0;
+
+      // Position Player 3D Model
+      const pMc = maplibregl.MercatorCoordinate.fromLngLat(state.renderPos, 0);
+      t.playerGroup.position.set(
+        (pMc.x - origin.x) / scale,
+        (pMc.y - origin.y) / scale,
+        0
+      );
+      t.playerGroup.rotation.z = (state.renderHeading * Math.PI) / 180;
+      t.playerGroup.scale.setScalar(1.35 * zoomBoost);
+
+      t.playerModels.walk.visible = state.activeMode === 'walk';
+      t.playerModels.bike.visible = state.activeMode === 'bike';
+      t.playerModels.car.visible = state.activeMode === 'car';
+
+      // Position Road-Snapped Traffic Vehicles
+      t.trafficGroup.visible = state.trafficEnabled;
+      if (state.trafficEnabled) {
+        for (const a of state.trafficAgents) {
+          const aMc = maplibregl.MercatorCoordinate.fromLngLat([a.lng, a.lat], 0);
+          a.mesh.position.set(
+            (aMc.x - origin.x) / scale,
+            (aMc.y - origin.y) / scale,
+            0
+          );
+          a.mesh.rotation.z = (a.heading * Math.PI) / 180;
+          a.mesh.scale.setScalar(1.15 * zoomBoost);
+        }
+      }
+
+      // Compose camera projection matrix from MapLibre matrix * localOriginMatrix
+      const m = new THREE.Matrix4().fromArray(
+        Array.isArray(matrix) ? matrix : matrix.defaultProjectionData.mainMatrix
+      );
+      const l = new THREE.Matrix4()
+        .makeTranslation(origin.x, origin.y, origin.z)
+        .scale(new THREE.Vector3(scale, scale, scale));
+
+      t.camera.projectionMatrix = m.multiply(l);
+      t.renderer.resetState();
+      t.renderer.render(t.scene, t.camera);
+
+      // Keep 60fps loop active
+      state.map.triggerRepaint();
+    },
+  };
+}
+
+// ============================================================
+// 3. REAL ROAD-SNAPPED LIVE TRAFFIC ENGINE (ZERO OFF-ROAD CARS)
+// Extracts actual OSM road geometries directly from MapLibre tiles
+// ============================================================
+
+function extractVisibleRoads() {
+  if (!state.map || !state.map.isStyleLoaded()) return [];
+  const styleLayers = state.map.getStyle().layers || [];
+  const roadLayerIds = styleLayers
+    .filter(
+      (l) =>
+        l.type === 'line' &&
+        (l['source-layer'] === 'transportation' || l.id.includes('road') || l.id.includes('highway'))
+    )
+    .map((l) => l.id);
+
+  if (!roadLayerIds.length) return [];
+
+  const features = state.map.queryRenderedFeatures({ layers: roadLayerIds });
+  const paths = [];
+  const seen = new Set();
+
+  for (const f of features) {
+    const cls = f.properties?.class || '';
+    if (['rail', 'transit', 'ferry', 'path', 'footway', 'track'].includes(cls)) continue;
+
+    const geom = f.geometry;
+    if (!geom) continue;
+    const lines =
+      geom.type === 'LineString'
+        ? [geom.coordinates]
+        : geom.type === 'MultiLineString'
+        ? geom.coordinates
+        : [];
+
+    for (const coords of lines) {
+      if (!coords || coords.length < 2) continue;
+      const key = `${coords[0][0].toFixed(4)},${coords[0][1].toFixed(4)}-${coords.length}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      // Ensure road segment has meaningful length (> 35m)
+      const lenM = pathLengthMeters(coords);
+      if (lenM > 35) {
+        paths.push({
+          coords,
+          name: f.properties?.name || formatRoadClass(cls),
+        });
+      }
+    }
+    if (paths.length >= 60) break;
+  }
+
+  return paths;
+}
+
+function formatRoadClass(cls) {
+  if (!cls) return 'City Street';
+  return cls.charAt(0).toUpperCase() + cls.slice(1) + ' Road';
+}
+
+function syncRoadTraffic(force = false) {
+  if (!state.trafficEnabled) {
+    el.trafficVal.textContent = 'OFF';
+    return;
+  }
+  const now = performance.now();
+  if (!force && now - state.lastRoadScan < 4000) return;
+  state.lastRoadScan = now;
+
+  const roads = extractVisibleRoads();
+  if (!roads.length) return;
+  state.roadPaths = roads;
+
+  // Update nearest street name from live vector roads
+  updateNearestRoadName(roads);
+
+  const TARGET_VEHICLES = 22;
+  const COLORS = [0xe2e8f0, 0x94a3b8, 0xf59e0b, 0xef4444, 0x10b981, 0x6366f1, 0x38bdf8];
+
+  while (state.trafficAgents.length < TARGET_VEHICLES && state.three.trafficGroup) {
+    const path = roads[Math.floor(Math.random() * roads.length)];
+    const isBike = Math.random() < 0.32;
+    const color = COLORS[Math.floor(Math.random() * COLORS.length)];
+    const mesh = isBike ? createBikeMesh(color, false) : createCarMesh(color, false);
+    state.three.trafficGroup.add(mesh);
+
+    const reverse = Math.random() < 0.5;
+    const coords = reverse ? [...path.coords].reverse() : path.coords;
+
+    state.trafficAgents.push({
+      coords,
+      segIdx: 0,
+      t: Math.random(),
+      speedMps: isBike ? 9 + Math.random() * 6 : 7 + Math.random() * 7, // 25-54 km/h
+      lng: coords[0][0],
+      lat: coords[0][1],
+      heading: 0,
+      mesh,
+    });
+  }
+
+  el.trafficVal.textContent = `${state.trafficAgents.length} ON ROAD`;
+}
+
+function stepRoadTraffic(dt) {
+  if (!state.trafficEnabled || !state.trafficAgents.length) return;
+
+  for (const a of state.trafficAgents) {
+    const p1 = a.coords[a.segIdx];
+    const p2 = a.coords[a.segIdx + 1];
+    if (!p1 || !p2) {
+      respawnTrafficAgent(a);
+      continue;
+    }
+
+    const segDistM = Math.max(1, haversineMeters(p1[1], p1[0], p2[1], p2[0]));
+    a.t += (a.speedMps * dt) / segDistM;
+
+    if (a.t >= 1) {
+      a.segIdx++;
+      a.t = 0;
+      if (a.segIdx >= a.coords.length - 1) {
+        respawnTrafficAgent(a);
+        continue;
+      }
+    }
+
+    const c1 = a.coords[a.segIdx];
+    const c2 = a.coords[a.segIdx + 1];
+    if (!c1 || !c2) continue;
+
+    a.lng = c1[0] + (c2[0] - c1[0]) * a.t;
+    a.lat = c1[1] + (c2[1] - c1[1]) * a.t;
+    a.heading = computeBearing(c1[1], c1[0], c2[1], c2[0]);
+  }
+}
+
+function respawnTrafficAgent(agent) {
+  if (!state.roadPaths.length) return;
+  const path = state.roadPaths[Math.floor(Math.random() * state.roadPaths.length)];
+  const reverse = Math.random() < 0.5;
+  agent.coords = reverse ? [...path.coords].reverse() : path.coords;
+  agent.segIdx = 0;
+  agent.t = 0;
+  agent.lng = agent.coords[0][0];
+  agent.lat = agent.coords[0][1];
+}
+
+function updateNearestRoadName(roads) {
+  let bestName = null;
+  let bestDist = Infinity;
+  const [pLng, pLat] = state.pos;
+
+  for (const r of roads) {
+    if (!r.name || r.name === 'City Street') continue;
+    const mid = r.coords[Math.floor(r.coords.length / 2)];
+    const d = haversineMeters(pLat, pLng, mid[1], mid[0]);
+    if (d < bestDist) {
+      bestDist = d;
+      bestName = r.name;
+    }
+  }
+  if (bestName && bestDist < 220) {
+    el.currentRoad.textContent = bestName;
+  }
+}
+
+// ============================================================
+// 4. MAP INITIALIZATION, SKY/FOG, 3D BUILDINGS & LAYERS
+// ============================================================
+
 function initMap() {
   state.map = new maplibregl.Map({
     container: 'map',
-    style: THEMES[state.theme],
-    center: state.currentPos,
-    zoom: 16.8,
-    pitch: 64,
+    style: MAP_STYLES[state.styleKey],
+    center: state.pos,
+    zoom: 17.2,
+    pitch: 62,
     bearing: 0,
     antialias: true,
+    maxPitch: 75,
   });
 
   state.map.on('style.load', () => {
+    applyAtmosphericSky();
     setup3DBuildings();
-    setupTrailLayer();
-    setupRouteLayer();
-    setupTomTomTrafficLayer();
-    refreshTrailOnMap();
+    setupTrailLayers();
+    setupRouteLayers();
+    setupTomTomTrafficOverlay();
+
+    if (!state.map.getLayer('three-3d-vehicles')) {
+      state.map.addLayer(createThreeDLayer());
+    }
+
+    refreshTrailData();
+    if (state.routeCoords.length > 1) {
+      state.map.getSource('route')?.setData({
+        type: 'Feature',
+        geometry: { type: 'LineString', coordinates: state.routeCoords },
+      });
+    }
+  });
+
+  state.map.on('idle', () => syncRoadTraffic(false));
+  state.map.on('moveend', () => syncRoadTraffic(false));
+
+  state.map.on('rotate', () => {
+    el.compassNeedle.style.transform = `rotate(${-state.map.getBearing()}deg)`;
   });
 
   state.map.on('dragstart', () => {
     if (state.followCamera) {
       state.followCamera = false;
-      el.btnFollow.classList.remove('active');
+      el.btnRecenter.classList.remove('active');
     }
   });
 
   state.map.on('click', (e) => {
+    el.layerPopover.classList.add('hidden');
+    el.searchResults.classList.add('hidden');
     setWaypoint([e.lngLat.lng, e.lngLat.lat]);
   });
 
-  createPlayerMarker();
-  initAmbientTraffic();
   startLiveGPS();
   requestWakeLock();
-
-  // Trip clock updater
-  setInterval(() => {
-    const secs = Math.floor((Date.now() - state.tripStartTime) / 1000);
-    const m = String(Math.floor(secs / 60)).padStart(2, '0');
-    const s = String(secs % 60).padStart(2, '0');
-    el.tripTimer.textContent = `${m}:${s}`;
-  }, 1000);
 }
 
-// 3D Extruded Buildings
-function setup3DBuildings() {
-  if (!state.buildings3DEnabled) return;
-  const layers = state.map.getStyle().layers || [];
-  const labelLayerId = layers.find(
-    (l) => l.type === 'symbol' && l.layout && l.layout['text-field']
-  )?.id;
+function applyAtmosphericSky() {
+  if (typeof state.map.setSky !== 'function') return;
+  try {
+    if (state.styleKey === 'night') {
+      state.map.setSky({
+        'sky-color': '#060913',
+        'sky-horizon-blend': 0.45,
+        'horizon-color': '#172554',
+        'horizon-fog-blend': 0.85,
+        'fog-color': '#0b1120',
+        'fog-ground-blend': 0.9,
+      });
+    } else {
+      state.map.setSky({
+        'sky-color': '#38bdf8',
+        'sky-horizon-blend': 0.5,
+        'horizon-color': '#e0f2fe',
+        'horizon-fog-blend': 0.8,
+        'fog-color': '#cbd5e1',
+        'fog-ground-blend': 0.88,
+      });
+    }
+  } catch {}
+}
 
-  const vectorSource = Object.keys(state.map.getStyle().sources || {}).find(
-    (src) => state.map.getStyle().sources[src].type === 'vector'
+function setup3DBuildings() {
+  if (!state.buildingsEnabled) return;
+  const style = state.map.getStyle();
+  const vectorSource = Object.keys(style.sources || {}).find(
+    (k) => style.sources[k].type === 'vector'
   );
   if (!vectorSource) return;
 
+  const labelLayer = (style.layers || []).find(
+    (l) => l.type === 'symbol' && l.layout && l.layout['text-field']
+  )?.id;
+
   if (state.map.getLayer('3d-buildings')) state.map.removeLayer('3d-buildings');
 
-  const buildingColor =
-    state.theme === 'vice'
+  const colorExpr =
+    state.styleKey === 'night'
       ? [
           'interpolate',
           ['linear'],
           ['coalesce', ['get', 'render_height'], 12],
-          0, '#161b33',
-          22, '#2d1e5f',
-          55, '#6a1b9a',
-          110, '#ff2e93',
+          0, '#111827',
+          25, '#1e293b',
+          60, '#334155',
+          120, '#3b82f6',
         ]
       : [
           'interpolate',
           ['linear'],
           ['coalesce', ['get', 'render_height'], 12],
-          0, '#dbe2ef',
-          40, '#b5c3d9',
-          100, '#8ba0c4',
+          0, '#e2e8f0',
+          40, '#cbd5e1',
+          100, '#94a3b8',
         ];
 
   try {
@@ -253,37 +792,22 @@ function setup3DBuildings() {
         type: 'fill-extrusion',
         minzoom: 14,
         paint: {
-          'fill-extrusion-color': buildingColor,
-          'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 14],
+          'fill-extrusion-color': colorExpr,
+          'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 12],
           'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
-          'fill-extrusion-opacity': state.theme === 'vice' ? 0.86 : 0.78,
+          'fill-extrusion-opacity': state.styleKey === 'satellite' ? 0.55 : 0.86,
         },
       },
-      labelLayerId
+      labelLayer
     );
   } catch {}
 }
 
-// Live Neon Breadcrumb Trail Layer
-function setupTrailLayer() {
+function setupTrailLayers() {
   if (!state.map.getSource('trail')) {
     state.map.addSource('trail', {
       type: 'geojson',
       data: { type: 'Feature', geometry: { type: 'LineString', coordinates: [] } },
-    });
-  }
-  if (!state.map.getLayer('trail-glow')) {
-    state.map.addLayer({
-      id: 'trail-glow',
-      type: 'line',
-      source: 'trail',
-      layout: { 'line-join': 'round', 'line-cap': 'round' },
-      paint: {
-        'line-color': '#00ff9d',
-        'line-width': 9,
-        'line-opacity': 0.35,
-        'line-blur': 4,
-      },
     });
   }
   if (!state.map.getLayer('trail-line')) {
@@ -293,134 +817,111 @@ function setupTrailLayer() {
       source: 'trail',
       layout: { 'line-join': 'round', 'line-cap': 'round' },
       paint: {
-        'line-color': '#00ff9d',
-        'line-width': 3.5,
+        'line-color': '#10b981',
+        'line-width': 4,
+        'line-opacity': 0.85,
       },
     });
   }
 }
 
-function refreshTrailOnMap() {
-  const src = state.map?.getSource('trail');
-  if (!src) return;
-  src.setData({
+function refreshTrailData() {
+  state.map?.getSource('trail')?.setData({
     type: 'Feature',
     geometry: {
       type: 'LineString',
-      coordinates: state.showTrail ? state.trailCoords : [],
+      coordinates: state.trailEnabled ? state.trailCoords : [],
     },
   });
 }
 
-// Optional Real-Time TomTom Traffic Flow Overlay
-function setupTomTomTrafficLayer() {
-  if (!state.tomtomKey) return;
-  const tileUrl = `https://api.tomtom.com/traffic/map/4/tile/flow/relative0/{z}/{x}/{y}.png?key=${encodeURIComponent(
-    state.tomtomKey
-  )}`;
-  if (!state.map.getSource('tomtom-traffic')) {
-    state.map.addSource('tomtom-traffic', {
-      type: 'raster',
-      tiles: [tileUrl],
-      tileSize: 256,
-    });
-  }
-  if (!state.map.getLayer('tomtom-traffic-layer')) {
-    state.map.addLayer({
-      id: 'tomtom-traffic-layer',
-      type: 'raster',
-      source: 'tomtom-traffic',
-      paint: { 'raster-opacity': 0.8 },
-    });
-  }
-}
-
-// Waypoint Route Line Layer
-function setupRouteLayer() {
+function setupRouteLayers() {
   if (!state.map.getSource('route')) {
     state.map.addSource('route', {
       type: 'geojson',
       data: { type: 'FeatureCollection', features: [] },
     });
   }
-  if (!state.map.getLayer('route-glow')) {
+  if (!state.map.getLayer('route-casing')) {
     state.map.addLayer({
-      id: 'route-glow',
+      id: 'route-casing',
       type: 'line',
       source: 'route',
       layout: { 'line-join': 'round', 'line-cap': 'round' },
-      paint: {
-        'line-color': '#ff2e93',
-        'line-width': 14,
-        'line-opacity': 0.4,
-        'line-blur': 6,
-      },
+      paint: { 'line-color': '#1d4ed8', 'line-width': 11, 'line-opacity': 0.5 },
     });
   }
-  if (!state.map.getLayer('route-line')) {
+  if (!state.map.getLayer('route-core')) {
     state.map.addLayer({
-      id: 'route-line',
+      id: 'route-core',
       type: 'line',
       source: 'route',
       layout: { 'line-join': 'round', 'line-cap': 'round' },
-      paint: {
-        'line-color': '#00f0ff',
-        'line-width': 5,
-      },
-    });
-  }
-
-  if (state.routeCoords.length > 1) {
-    state.map.getSource('route').setData({
-      type: 'Feature',
-      geometry: { type: 'LineString', coordinates: state.routeCoords },
+      paint: { 'line-color': '#38bdf8', 'line-width': 5.5 },
     });
   }
 }
 
-// Player Marker with Neon Headlight Beam
-function createPlayerMarker() {
-  const wrapper = document.createElement('div');
-  wrapper.className = 'player-marker';
-  wrapper.innerHTML = `
-    <div class="player-beam"></div>
-    <div class="player-pulse"></div>
-    <div class="player-avatar" id="player-avatar-icon">🚶</div>
-  `;
-
-  state.playerMarker = new maplibregl.Marker({
-    element: wrapper,
-    rotationAlignment: 'map',
-  })
-    .setLngLat(state.currentPos)
-    .addTo(state.map);
+function setupTomTomTrafficOverlay() {
+  if (!state.tomtomKey) return;
+  const url = `https://api.tomtom.com/traffic/map/4/tile/flow/relative0/{z}/{x}/{y}.png?key=${encodeURIComponent(
+    state.tomtomKey
+  )}`;
+  if (!state.map.getSource('tomtom-flow')) {
+    state.map.addSource('tomtom-flow', { type: 'raster', tiles: [url], tileSize: 256 });
+  }
+  if (!state.map.getLayer('tomtom-flow-layer')) {
+    state.map.addLayer({
+      id: 'tomtom-flow-layer',
+      type: 'raster',
+      source: 'tomtom-flow',
+      paint: { 'raster-opacity': 0.78 },
+    });
+  }
 }
 
-// Update Player Position, Speed, Trail, Navigation Step & Dynamic GTA Camera
-function updatePlayerPosition(lng, lat, speedMs = 0, heading = null) {
-  const newPos = [lng, lat];
+// ============================================================
+// 5. LIVE GPS, 60FPS INTERPOLATION & REAL-ROAD SIMULATION
+// ============================================================
 
-  if (state.lastPos) {
-    const stepKm = haversineKm(state.lastPos[1], state.lastPos[0], lat, lng);
-    if (stepKm > 0.0015 && stepKm < 2) {
-      state.tripDistanceKm += stepKm;
-      state.trailCoords.push(newPos);
-      if (state.trailCoords.length > 600) state.trailCoords.shift();
-      refreshTrailOnMap();
-    }
-    if (heading === null || isNaN(heading)) {
-      if (stepKm > 0.0015) {
-        state.heading = computeBearing(state.lastPos[1], state.lastPos[0], lat, lng);
-      }
-    } else {
-      state.heading = heading;
-    }
-  } else {
-    state.trailCoords = [newPos];
+function smoothPlayerInterpolation(dt) {
+  const alpha = Math.min(1, dt * 8);
+  state.renderPos[0] += (state.pos[0] - state.renderPos[0]) * alpha;
+  state.renderPos[1] += (state.pos[1] - state.renderPos[1]) * alpha;
+
+  // Shortest angular interpolation for heading
+  let diff = ((state.heading - state.renderHeading + 540) % 360) - 180;
+  state.renderHeading = (state.renderHeading + diff * Math.min(1, dt * 10) + 360) % 360;
+
+  if (state.followCamera && state.map && (state.demoRunning || state.gpsLocked)) {
+    const targetZoom = state.speedKmh > 60 ? 16.2 : state.speedKmh > 20 ? 17.0 : 17.6;
+    state.map.jumpTo({
+      center: state.renderPos,
+      bearing: state.renderHeading,
+      pitch: state.is3D ? 64 : 0,
+      zoom: state.map.getZoom() + (targetZoom - state.map.getZoom()) * Math.min(1, dt * 2.5),
+    });
+  }
+}
+
+function updateLiveState(lng, lat, speedMs = 0, heading = null) {
+  const prev = state.pos;
+  const stepM = haversineMeters(prev[1], prev[0], lat, lng);
+
+  if (stepM > 1.5 && stepM < 1500) {
+    state.tripKm += stepM / 1000;
+    state.trailCoords.push([lng, lat]);
+    if (state.trailCoords.length > 500) state.trailCoords.shift();
+    refreshTrailData();
   }
 
-  state.lastPos = [...state.currentPos];
-  state.currentPos = newPos;
+  if (heading !== null && !isNaN(heading)) {
+    state.heading = heading;
+  } else if (stepM > 1.5) {
+    state.heading = computeBearing(prev[1], prev[0], lat, lng);
+  }
+
+  state.pos = [lng, lat];
   state.speedKmh = Math.max(0, Math.round((speedMs || 0) * 3.6));
   if (state.speedKmh > state.maxSpeedKmh) state.maxSpeedKmh = state.speedKmh;
 
@@ -432,171 +933,70 @@ function updatePlayerPosition(lng, lat, speedMs = 0, heading = null) {
     state.activeMode = state.selectedMode;
   }
 
-  // Update Marker
-  state.playerMarker.setLngLat(newPos);
-  state.playerMarker.setRotation(state.heading);
-  const avatarEl = document.getElementById('player-avatar-icon');
-  if (avatarEl) {
-    avatarEl.textContent =
-      state.activeMode === 'walk' ? '🚶' : state.activeMode === 'bike' ? '🏍️' : '🏎️';
-  }
-
-  // Update HUD Telemetry
+  // Update Cockpit HUD
   el.speedValue.textContent = state.speedKmh;
-  el.rpmFill.style.width = `${Math.min(100, (state.speedKmh / 120) * 100)}%`;
-  el.activeModeLabel.textContent =
-    state.activeMode === 'walk'
-      ? '🚶 WALK'
-      : state.activeMode === 'bike'
-      ? '🏍️ BIKE'
-      : '🏎️ CAR';
-  el.headingVal.textContent = `${compassDir(state.heading)} ${Math.round(state.heading)}°`;
-  el.tripDistance.textContent = `${state.tripDistanceKm.toFixed(2)} km`;
-  el.maxSpeed.textContent = `${state.maxSpeedKmh} km/h`;
+  el.speedBar.style.width = `${Math.min(100, (state.speedKmh / 120) * 100)}%`;
+  el.activeModeVal.textContent = `${state.activeMode.toUpperCase()} 3D`;
+  el.tripDistVal.textContent = `${state.tripKm.toFixed(2)} km`;
+  el.maxSpeedVal.textContent = `${state.maxSpeedKmh}`;
 
-  // Update Turn-by-Turn Navigation Progress
-  updateNavigationProgress(newPos);
-
-  // Dynamic Speed-Adaptive GTA Camera
-  if (state.followCamera && state.map) {
-    const dynamicZoom =
-      state.speedKmh > 60 ? 15.8 : state.speedKmh > 25 ? 16.5 : 17.3;
-    const dynamicPitch = state.is3D ? (state.speedKmh > 30 ? 68 : 60) : 0;
-
-    state.map.easeTo({
-      center: newPos,
-      bearing: state.heading,
-      pitch: dynamicPitch,
-      zoom: dynamicZoom,
-      duration: 550,
-      essential: true,
-    });
-  }
+  updateNavigationStep(state.pos);
 }
 
-// Live Browser / Android WebView GPS Tracking
 function startLiveGPS() {
   if (!('geolocation' in navigator)) {
-    el.gpsStatus.textContent = 'GPS unavailable — Tap Road Demo';
+    el.gpsBadge.textContent = 'DEMO ONLY';
     return;
   }
+  el.gpsBadge.textContent = 'LOCKING GPS';
 
-  el.gpsStatus.textContent = 'Acquiring GPS satellite...';
-
-  state.watchId = navigator.geolocation.watchPosition(
-    (pos) => {
+  navigator.geolocation.watchPosition(
+    (p) => {
       if (state.demoRunning) return;
       state.gpsLocked = true;
-      el.gpsDot.className = 'status-dot live';
-      el.gpsStatus.textContent = `GPS Live (±${Math.round(pos.coords.accuracy)}m)`;
-      updatePlayerPosition(
-        pos.coords.longitude,
-        pos.coords.latitude,
-        pos.coords.speed || 0,
-        pos.coords.heading
+      el.gpsIndicator.className = 'live-indicator live';
+      el.gpsBadge.className = 'road-badge';
+      el.gpsBadge.textContent = `GPS ±${Math.round(p.coords.accuracy)}m`;
+      updateLiveState(
+        p.coords.longitude,
+        p.coords.latitude,
+        p.coords.speed || 0,
+        p.coords.heading
       );
+      syncRoadTraffic(false);
     },
     () => {
-      el.gpsDot.className = 'status-dot';
-      el.gpsStatus.textContent = 'GPS off — Use Road Demo';
+      el.gpsIndicator.className = 'live-indicator';
+      el.gpsBadge.textContent = 'TAP PLAY FOR DEMO';
+      el.currentRoad.textContent = 'GPS disabled — tap Play to drive live';
     },
     { enableHighAccuracy: true, maximumAge: 1000, timeout: 12000 }
   );
 }
 
-// Ambient 3D Live Traffic (Cars, Bikes, Vans moving around user)
-function initAmbientTraffic() {
-  clearAmbientTraffic();
-  if (!state.ambientTrafficEnabled) return;
+// ============================================================
+// 6. OSRM TURN-BY-TURN NAVIGATION & REAL-ROAD DEMO
+// ============================================================
 
-  const TYPES = ['car', 'car', 'bike', 'bike', 'van'];
-  const COUNT = 18;
-
-  for (let i = 0; i < COUNT; i++) {
-    const type = TYPES[i % TYPES.length];
-    const node = document.createElement('div');
-    node.className = `traffic-vehicle ${type}`;
-
-    const angle = Math.random() * Math.PI * 2;
-    const dist = 0.0008 + Math.random() * 0.0045;
-    const lng = state.currentPos[0] + Math.cos(angle) * dist;
-    const lat = state.currentPos[1] + Math.sin(angle) * dist;
-
-    const marker = new maplibregl.Marker({
-      element: node,
-      rotationAlignment: 'map',
-    })
-      .setLngLat([lng, lat])
-      .addTo(state.map);
-
-    const bearing = Math.floor(Math.random() * 4) * 90 + (Math.random() * 14 - 7);
-    marker.setRotation(bearing);
-
-    state.trafficVehicles.push({
-      marker,
-      lng,
-      lat,
-      bearing,
-      speed:
-        type === 'bike'
-          ? 0.000024 + Math.random() * 0.000022
-          : 0.000015 + Math.random() * 0.000018,
-    });
-  }
-
-  el.trafficCount.textContent = `${COUNT} LIVE`;
-  animateTraffic();
-}
-
-function animateTraffic() {
-  if (!state.ambientTrafficEnabled) return;
-
-  for (const v of state.trafficVehicles) {
-    const rad = (v.bearing * Math.PI) / 180;
-    v.lng += Math.sin(rad) * v.speed;
-    v.lat += Math.cos(rad) * v.speed;
-
-    const dLng = v.lng - state.currentPos[0];
-    const dLat = v.lat - state.currentPos[1];
-    if (Math.hypot(dLng, dLat) > 0.0065) {
-      const a = Math.random() * Math.PI * 2;
-      v.lng = state.currentPos[0] + Math.cos(a) * 0.0042;
-      v.lat = state.currentPos[1] + Math.sin(a) * 0.0042;
-      v.bearing = Math.floor(Math.random() * 4) * 90;
-      v.marker.setRotation(v.bearing);
-    }
-    v.marker.setLngLat([v.lng, v.lat]);
-  }
-
-  state.trafficAnimFrame = requestAnimationFrame(animateTraffic);
-}
-
-function clearAmbientTraffic() {
-  if (state.trafficAnimFrame) cancelAnimationFrame(state.trafficAnimFrame);
-  state.trafficVehicles.forEach((v) => v.marker.remove());
-  state.trafficVehicles = [];
-}
-
-// Waypoint & Turn-by-Turn OSRM Routing
 async function setWaypoint(destLngLat, silent = false) {
   if (state.waypointMarker) state.waypointMarker.remove();
-  state.waypointMarker = new maplibregl.Marker({ color: '#ff2e93' })
+  state.waypointMarker = new maplibregl.Marker({ color: '#3b82f6' })
     .setLngLat(destLngLat)
     .addTo(state.map);
 
-  const [startLng, startLat] = state.currentPos;
-  const [endLng, endLat] = destLngLat;
-  const url = `https://router.project-osrm.org/route/v1/driving/${startLng},${startLat};${endLng},${endLat}?overview=full&geometries=geojson&steps=true`;
+  const [sLng, sLat] = state.pos;
+  const [eLng, eLat] = destLngLat;
+  const url = `https://router.project-osrm.org/route/v1/driving/${sLng},${sLat};${eLng},${eLat}?overview=full&geometries=geojson&steps=true`;
 
   try {
     const res = await fetch(url);
     const data = await res.json();
-    if (!data.routes || !data.routes.length) throw new Error('No route');
+    if (!data.routes?.length) throw new Error('No route');
 
     const route = data.routes[0];
     state.routeCoords = route.geometry.coordinates;
     state.routeSteps = route.legs[0]?.steps || [];
-    state.currentStepIndex = 0;
+    state.stepIdx = 0;
     state.lastSpokenStep = -1;
 
     state.map.getSource('route')?.setData({
@@ -604,60 +1004,72 @@ async function setWaypoint(destLngLat, silent = false) {
       geometry: route.geometry,
     });
 
-    const distKm = (route.distance / 1000).toFixed(1);
-    const etaMin = Math.max(1, Math.round(route.duration / 60));
-    el.routeDistance.textContent = `${distKm} km`;
-    el.routeEta.textContent = `${etaMin} min`;
-    el.navBanner.classList.remove('hidden');
+    const km = (route.distance / 1000).toFixed(1);
+    const min = Math.max(1, Math.round(route.duration / 60));
+    el.navTotalDist.textContent = `${km} km`;
+    el.navEta.textContent = `${min} min`;
+    el.navCard.classList.remove('hidden');
 
-    updateNavigationProgress(state.currentPos);
-    playSfx('waypoint');
-
+    updateNavigationStep(state.pos);
     if (!silent) {
-      showToast(`📍 Route ready: ${distKm} km (${etaMin} min)`);
-      speak(`Waypoint set. ${distKm} kilometers, estimated time ${etaMin} minutes.`);
+      showToast(`Route locked: ${km} km (${min} min)`);
+      speak(`Route ready. ${km} kilometers, ${min} minutes.`);
     }
     return true;
   } catch {
-    showToast('Unable to calculate road route.');
+    showToast('Could not fetch street route.');
     return false;
   }
 }
 
-function formatInstruction(step) {
-  if (!step || !step.maneuver) return { icon: '⬆️', text: 'Continue straight' };
+function maneuverSvg(type, mod) {
+  if (mod?.includes('left')) {
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M9 14 4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>';
+  }
+  if (mod?.includes('right')) {
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m15 14 5-5-5-5"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>';
+  }
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>';
+}
+
+function updateNavigationStep(pos) {
+  if (!state.routeSteps.length) return;
+  const step = state.routeSteps[state.stepIdx];
+  if (!step) return;
+
+  const target = step.maneuver.location;
+  const distM = Math.round(haversineMeters(pos[1], pos[0], target[1], target[0]));
   const mod = step.maneuver.modifier || '';
   const type = step.maneuver.type || '';
   const road = step.name ? ` onto ${step.name}` : '';
 
-  if (type === 'arrive') return { icon: '🏁', text: 'You have arrived at destination' };
-  if (mod.includes('left')) return { icon: '↰', text: `Turn left${road}` };
-  if (mod.includes('right')) return { icon: '↱', text: `Turn right${road}` };
-  if (type === 'roundabout') return { icon: '🔄', text: `Enter roundabout${road}` };
-  return { icon: '⬆️', text: `Continue straight${road}` };
-}
+  const text =
+    type === 'arrive'
+      ? 'Arriving at destination'
+      : mod.includes('left')
+      ? `Turn left${road}`
+      : mod.includes('right')
+      ? `Turn right${road}`
+      : `Continue straight${road}`;
 
-function updateNavigationProgress(pos) {
-  if (!state.routeSteps.length) return;
-  const step = state.routeSteps[state.currentStepIndex];
-  if (!step) return;
+  el.navIcon.innerHTML = maneuverSvg(type, mod);
+  el.navInstruction.textContent = text;
+  el.navStepDist.textContent = distM >= 1000 ? `${(distM / 1000).toFixed(1)} km` : `${distM} m`;
+  if (step.name) el.currentRoad.textContent = step.name;
 
-  const target = step.maneuver.location;
-  const distMeters = Math.round(haversineKm(pos[1], pos[0], target[1], target[0]) * 1000);
-
-  const info = formatInstruction(step);
-  el.navTurnIcon.textContent = info.icon;
-  el.navInstruction.textContent = info.text;
-  el.navStepDist.textContent =
-    distMeters >= 1000 ? `${(distMeters / 1000).toFixed(1)} km` : `${distMeters} m`;
-
-  if (distMeters < 45 && state.currentStepIndex < state.routeSteps.length - 1) {
-    state.currentStepIndex++;
-    const nextInfo = formatInstruction(state.routeSteps[state.currentStepIndex]);
-    if (state.lastSpokenStep !== state.currentStepIndex) {
-      state.lastSpokenStep = state.currentStepIndex;
-      playSfx('alert');
-      speak(nextInfo.text);
+  if (distM < 40 && state.stepIdx < state.routeSteps.length - 1) {
+    state.stepIdx++;
+    if (state.lastSpokenStep !== state.stepIdx) {
+      state.lastSpokenStep = state.stepIdx;
+      const next = state.routeSteps[state.stepIdx];
+      const nextRoad = next?.name ? ` onto ${next.name}` : '';
+      const nextMod = next?.maneuver?.modifier || '';
+      const spoken = nextMod.includes('left')
+        ? `Turn left${nextRoad}`
+        : nextMod.includes('right')
+        ? `Turn right${nextRoad}`
+        : `Continue straight${nextRoad}`;
+      speak(spoken);
     }
   }
 }
@@ -670,70 +1082,92 @@ function clearRoute() {
   state.routeCoords = [];
   state.routeSteps = [];
   state.map.getSource('route')?.setData({ type: 'FeatureCollection', features: [] });
-  el.navBanner.classList.add('hidden');
-  playSfx('click');
+  el.navCard.classList.add('hidden');
 }
 
-// Real-Road Demo Ride (rides along actual OSRM streets!)
 async function toggleDemoRide() {
   if (state.demoRunning) {
-    stopDemoRide();
+    stopDemo();
     return;
   }
 
   if (state.routeCoords.length < 3) {
-    showToast('🗺️ Generating live road route for Demo Ride...');
-    const dest = [state.currentPos[0] + 0.016, state.currentPos[1] + 0.012];
+    showToast('Building live street route...');
+    const dest = [state.pos[0] + 0.018, state.pos[1] + 0.014];
     const ok = await setWaypoint(dest, true);
     if (!ok) return;
   }
 
   state.demoRunning = true;
-  state.demoRouteIndex = 0;
+  state.demoIdx = 0;
+  state.demoT = 0;
   state.followCamera = true;
-  el.btnFollow.classList.add('active');
-  el.btnDemo.classList.add('demo-on');
-  el.demoLabel.textContent = 'Stop Demo';
-  el.gpsDot.className = 'status-dot demo';
-  el.gpsStatus.textContent = 'Live Road Demo Active';
-  playSfx('waypoint');
-  speak('Starting live road demo.');
-  showToast('🏍️ Riding live on real roads!');
-
-  state.demoTimer = setInterval(() => {
-    if (state.demoRouteIndex >= state.routeCoords.length) {
-      speak('Destination reached.');
-      showToast('🏁 Demo Ride finished!');
-      stopDemoRide();
-      return;
-    }
-
-    const pt = state.routeCoords[state.demoRouteIndex];
-    const targetSpeedMs =
-      state.selectedMode === 'walk' ? 1.8 : state.selectedMode === 'car' ? 21 : 13.5;
-
-    updatePlayerPosition(pt[0], pt[1], targetSpeedMs, null);
-    state.demoRouteIndex++;
-  }, 420);
+  el.btnRecenter.classList.add('active');
+  el.btnDemo.classList.add('running');
+  el.demoIcon.innerHTML = '<rect x="6" y="6" width="12" height="12" rx="2"/>';
+  el.gpsIndicator.className = 'live-indicator demo';
+  el.gpsBadge.className = 'road-badge demo';
+  el.gpsBadge.textContent = 'LIVE SIM';
+  speak('Live street simulation started.');
+  syncRoadTraffic(true);
 }
 
-function stopDemoRide() {
+function stopDemo() {
   state.demoRunning = false;
-  clearInterval(state.demoTimer);
-  el.btnDemo.classList.remove('demo-on');
-  el.demoLabel.textContent = 'Road Demo';
-  el.gpsDot.className = state.gpsLocked ? 'status-dot live' : 'status-dot';
-  el.gpsStatus.textContent = state.gpsLocked ? 'GPS Live' : 'Demo Stopped';
+  el.btnDemo.classList.remove('running');
+  el.demoIcon.innerHTML = '<polygon points="6 4 20 12 6 20 6 4"/>';
+  el.gpsIndicator.className = state.gpsLocked ? 'live-indicator live' : 'live-indicator';
+  el.gpsBadge.className = 'road-badge';
+  el.gpsBadge.textContent = state.gpsLocked ? 'GPS LIVE' : 'GPS READY';
   state.speedKmh = 0;
   el.speedValue.textContent = '0';
-  el.rpmFill.style.width = '0%';
+  el.speedBar.style.width = '0%';
 }
 
-// Search Places via Nominatim
-async function searchPlace() {
+function stepDemoSimulation(dt) {
+  if (!state.demoRunning || state.routeCoords.length < 2) return;
+
+  const targetSpeedMps =
+    state.selectedMode === 'walk' ? 2.2 : state.selectedMode === 'car' ? 18 : 13;
+
+  const p1 = state.routeCoords[state.demoIdx];
+  const p2 = state.routeCoords[state.demoIdx + 1];
+  if (!p1 || !p2) {
+    speak('Destination reached.');
+    showToast('Destination reached');
+    stopDemo();
+    return;
+  }
+
+  const segM = Math.max(1, haversineMeters(p1[1], p1[0], p2[1], p2[0]));
+  state.demoT += (targetSpeedMps * dt) / segM;
+
+  if (state.demoT >= 1) {
+    state.demoIdx++;
+    state.demoT = 0;
+    if (state.demoIdx >= state.routeCoords.length - 1) {
+      speak('Destination reached.');
+      stopDemo();
+      return;
+    }
+  }
+
+  const c1 = state.routeCoords[state.demoIdx];
+  const c2 = state.routeCoords[state.demoIdx + 1];
+  const lng = c1[0] + (c2[0] - c1[0]) * state.demoT;
+  const lat = c1[1] + (c2[1] - c1[1]) * state.demoT;
+  const bearing = computeBearing(c1[1], c1[0], c2[1], c2[0]);
+
+  updateLiveState(lng, lat, targetSpeedMps, bearing);
+}
+
+// ============================================================
+// 7. SEARCH, SHARE, WAKE LOCK & MATH UTILITIES
+// ============================================================
+
+async function runSearch() {
   const q = el.searchInput.value.trim();
   if (!q) return;
-
   try {
     const res = await fetch(
       `https://nominatim.openstreetmap.org/search?format=json&limit=5&q=${encodeURIComponent(q)}`
@@ -742,54 +1176,57 @@ async function searchPlace() {
     el.searchResults.innerHTML = '';
 
     if (!items.length) {
-      el.searchResults.innerHTML = `<div class="search-result-item">No places found</div>`;
+      el.searchResults.innerHTML = '<div class="search-item">No locations found</div>';
     } else {
-      items.forEach((place) => {
+      items.forEach((p) => {
         const div = document.createElement('div');
-        div.className = 'search-result-item';
-        div.textContent = place.display_name;
+        div.className = 'search-item';
+        div.textContent = p.display_name;
         div.onclick = () => {
-          const dest = [parseFloat(place.lon), parseFloat(place.lat)];
+          const dest = [parseFloat(p.lon), parseFloat(p.lat)];
           el.searchResults.classList.add('hidden');
-          el.searchInput.value = place.display_name.split(',')[0];
+          el.searchInput.value = p.display_name.split(',')[0];
           setWaypoint(dest);
           state.followCamera = false;
-          el.btnFollow.classList.remove('active');
-          state.map.flyTo({ center: dest, zoom: 15.5, pitch: 60 });
+          el.btnRecenter.classList.remove('active');
+          state.map.flyTo({ center: dest, zoom: 16, pitch: 60 });
         };
         el.searchResults.appendChild(div);
       });
     }
     el.searchResults.classList.remove('hidden');
   } catch {
-    showToast('Search failed. Check internet.');
+    showToast('Search unavailable offline');
   }
 }
 
-// One-Tap Live Location Sharing
-async function shareLiveLocation() {
-  playSfx('click');
-  const [lng, lat] = state.currentPos;
-  const mapsUrl = `https://maps.google.com/?q=${lat.toFixed(6)},${lng.toFixed(6)}`;
-  const text = `📍 My Live Location (Live Travel VI) — Speed: ${state.speedKmh} km/h (${state.activeMode.toUpperCase()}): ${mapsUrl}`;
-
+async function shareLocation() {
+  const [lng, lat] = state.pos;
+  const url = `https://maps.google.com/?q=${lat.toFixed(6)},${lng.toFixed(6)}`;
+  const text = `Live Travel 3D Location (${state.speedKmh} km/h): ${url}`;
   if (navigator.share) {
     try {
-      await navigator.share({ title: 'Live Travel VI Location', text, url: mapsUrl });
+      await navigator.share({ title: 'Live Travel 3D', text, url });
       return;
     } catch {}
   }
   try {
     await navigator.clipboard.writeText(text);
-    showToast('📡 Live location link copied to clipboard!');
+    showToast('Live location copied');
   } catch {
-    showToast(`Location: ${lat.toFixed(5)}, ${lng.toFixed(5)}`);
+    showToast(`${lat.toFixed(5)}, ${lng.toFixed(5)}`);
   }
 }
 
-// Math Helpers
-function haversineKm(lat1, lon1, lat2, lon2) {
-  const R = 6371;
+async function requestWakeLock() {
+  if (!state.wakeLockEnabled || !('wakeLock' in navigator)) return;
+  try {
+    state.wakeLock = await navigator.wakeLock.request('screen');
+  } catch {}
+}
+
+function haversineMeters(lat1, lon1, lat2, lon2) {
+  const R = 6371000;
   const dLat = ((lat2 - lat1) * Math.PI) / 180;
   const dLon = ((lon2 - lon1) * Math.PI) / 180;
   const a =
@@ -800,144 +1237,143 @@ function haversineKm(lat1, lon1, lat2, lon2) {
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+function pathLengthMeters(coords) {
+  let total = 0;
+  for (let i = 0; i < coords.length - 1; i++) {
+    total += haversineMeters(coords[i][1], coords[i][0], coords[i + 1][1], coords[i + 1][0]);
+  }
+  return total;
+}
+
 function computeBearing(lat1, lon1, lat2, lon2) {
-  const φ1 = (lat1 * Math.PI) / 180;
-  const φ2 = (lat2 * Math.PI) / 180;
-  const Δλ = ((lon2 - lon1) * Math.PI) / 180;
-  const y = Math.sin(Δλ) * Math.cos(φ2);
-  const x = Math.cos(φ1) * Math.sin(φ2) - Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ);
+  const f1 = (lat1 * Math.PI) / 180;
+  const f2 = (lat2 * Math.PI) / 180;
+  const dl = ((lon2 - lon1) * Math.PI) / 180;
+  const y = Math.sin(dl) * Math.cos(f2);
+  const x = Math.cos(f1) * Math.sin(f2) - Math.sin(f1) * Math.cos(f2) * Math.cos(dl);
   return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
 }
 
-function compassDir(deg) {
-  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
-  return dirs[Math.round(deg / 45) % 8];
-}
+// ============================================================
+// 8. UI EVENT BINDINGS
+// ============================================================
 
-// Event Listeners
-document.querySelectorAll('.mode-btn').forEach((btn) => {
+el.btnSearch.addEventListener('click', runSearch);
+el.searchInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') runSearch();
+});
+
+el.btnVoice.addEventListener('click', () => {
+  state.voiceEnabled = !state.voiceEnabled;
+  el.btnVoice.classList.toggle('active', state.voiceEnabled);
+  showToast(state.voiceEnabled ? 'Voice guidance enabled' : 'Voice guidance muted');
+});
+
+el.btnLayers.addEventListener('click', (e) => {
+  e.stopPropagation();
+  el.layerPopover.classList.toggle('hidden');
+});
+
+document.querySelectorAll('.layer-option').forEach((btn) => {
   btn.addEventListener('click', () => {
-    playSfx('click');
-    document.querySelectorAll('.mode-btn').forEach((b) => b.classList.remove('active'));
+    const key = btn.dataset.style;
+    if (key === state.styleKey) return;
+    state.styleKey = key;
+    document.querySelectorAll('.layer-option').forEach((b) => b.classList.remove('active'));
     btn.classList.add('active');
-    state.selectedMode = btn.dataset.mode;
-    updatePlayerPosition(state.currentPos[0], state.currentPos[1], state.speedKmh / 3.6, state.heading);
+    el.layerPopover.classList.add('hidden');
+    state.map.setStyle(MAP_STYLES[key]);
+    showToast(`Switched to ${btn.textContent.trim()}`);
   });
 });
 
-el.btnDemo.addEventListener('click', toggleDemoRide);
+el.btnShare.addEventListener('click', shareLocation);
+el.btnClearRoute.addEventListener('click', clearRoute);
 
-el.btnTrail.addEventListener('click', () => {
-  playSfx('click');
-  state.showTrail = !state.showTrail;
-  el.btnTrail.classList.toggle('active', state.showTrail);
-  refreshTrailOnMap();
-  showToast(state.showTrail ? '✨ Neon Trail ON' : 'Neon Trail OFF');
+el.btnCompass.addEventListener('click', () => {
+  state.map.easeTo({ bearing: 0, duration: 400 });
 });
 
-el.btnFollow.addEventListener('click', () => {
-  playSfx('click');
+el.btnRecenter.addEventListener('click', () => {
   state.followCamera = !state.followCamera;
-  el.btnFollow.classList.toggle('active', state.followCamera);
+  el.btnRecenter.classList.toggle('active', state.followCamera);
   if (state.followCamera) {
     state.map.easeTo({
-      center: state.currentPos,
+      center: state.pos,
       bearing: state.heading,
       pitch: state.is3D ? 64 : 0,
-      zoom: 17,
+      zoom: 17.2,
+      duration: 500,
     });
   }
 });
 
-el.btn3D.addEventListener('click', () => {
-  playSfx('click');
+el.btnTilt.addEventListener('click', () => {
   state.is3D = !state.is3D;
-  el.btn3D.classList.toggle('active', state.is3D);
-  state.map.easeTo({ pitch: state.is3D ? 64 : 0, duration: 500 });
+  el.btnTilt.classList.toggle('active', state.is3D);
+  el.tiltLabel.textContent = state.is3D ? '3D' : '2D';
+  state.map.easeTo({ pitch: state.is3D ? 64 : 0, duration: 450 });
 });
 
-el.btnVoice.addEventListener('click', () => {
-  playSfx('click');
-  state.voiceEnabled = !state.voiceEnabled;
-  el.btnVoice.classList.toggle('active', state.voiceEnabled);
-  el.btnVoice.textContent = state.voiceEnabled ? '🔊' : '🔇';
-  showToast(state.voiceEnabled ? '🔊 Voice Navigation ON' : '🔇 Voice Navigation Muted');
+el.btnTraffic.addEventListener('click', () => {
+  state.trafficEnabled = !state.trafficEnabled;
+  el.btnTraffic.classList.toggle('active', state.trafficEnabled);
+  if (state.trafficEnabled) syncRoadTraffic(true);
+  else el.trafficVal.textContent = 'OFF';
 });
 
-el.btnShare.addEventListener('click', shareLiveLocation);
+el.btnDemo.addEventListener('click', toggleDemoRide);
 
-el.btnTheme.addEventListener('click', () => {
-  playSfx('click');
-  state.theme = state.theme === 'vice' ? 'day' : 'vice';
-  el.btnTheme.textContent = state.theme === 'vice' ? '🌃' : '☀️';
-  state.map.setStyle(THEMES[state.theme]);
-  showToast(state.theme === 'vice' ? '🌃 Vice Night Neon' : '☀️ Daylight 3D');
+document.querySelectorAll('.veh-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.veh-btn').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.selectedMode = btn.dataset.mode;
+    if (state.selectedMode !== 'auto') state.activeMode = state.selectedMode;
+    el.activeModeVal.textContent = `${state.activeMode.toUpperCase()} 3D`;
+  });
 });
-
-el.searchBtn.addEventListener('click', searchPlace);
-el.searchInput.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') searchPlace();
-});
-document.addEventListener('click', (e) => {
-  if (!el.searchResults.contains(e.target) && e.target !== el.searchInput) {
-    el.searchResults.classList.add('hidden');
-  }
-});
-
-el.btnClearRoute.addEventListener('click', clearRoute);
 
 // Settings Modal
 el.btnSettings.addEventListener('click', () => {
-  playSfx('click');
-  el.toggleAmbient.checked = state.ambientTrafficEnabled;
-  el.toggle3DBuildings.checked = state.buildings3DEnabled;
-  el.toggleSfx.checked = state.sfxEnabled;
-  el.toggleWakeLock.checked = state.wakeLockEnabled;
-  el.tomtomKeyInput.value = state.tomtomKey;
+  el.optTraffic.checked = state.trafficEnabled;
+  el.optBuildings.checked = state.buildingsEnabled;
+  el.optTrail.checked = state.trailEnabled;
+  el.optWakeLock.checked = state.wakeLockEnabled;
+  el.optTomtom.value = state.tomtomKey;
   el.settingsModal.classList.remove('hidden');
 });
 
 el.btnCloseSettings.addEventListener('click', () => el.settingsModal.classList.add('hidden'));
 
 el.btnSaveSettings.addEventListener('click', () => {
-  state.ambientTrafficEnabled = el.toggleAmbient.checked;
-  state.buildings3DEnabled = el.toggle3DBuildings.checked;
-  state.sfxEnabled = el.toggleSfx.checked;
-  state.wakeLockEnabled = el.toggleWakeLock.checked;
-  state.tomtomKey = el.tomtomKeyInput.value.trim();
-  localStorage.setItem('lt_tomtom_key', state.tomtomKey);
+  state.trafficEnabled = el.optTraffic.checked;
+  state.buildingsEnabled = el.optBuildings.checked;
+  state.trailEnabled = el.optTrail.checked;
+  state.wakeLockEnabled = el.optWakeLock.checked;
+  state.tomtomKey = el.optTomtom.value.trim();
+  localStorage.setItem('lt3_tomtom_key', state.tomtomKey);
 
-  if (state.ambientTrafficEnabled) initAmbientTraffic();
-  else {
-    clearAmbientTraffic();
-    el.trafficCount.textContent = state.tomtomKey ? 'TOMTOM' : 'OFF';
-  }
+  el.btnTraffic.classList.toggle('active', state.trafficEnabled);
+  refreshTrailData();
+  state.map.setStyle(MAP_STYLES[state.styleKey]);
   if (state.wakeLockEnabled) requestWakeLock();
-
-  state.map.setStyle(THEMES[state.theme]);
   el.settingsModal.classList.add('hidden');
-  playSfx('waypoint');
-  showToast('Settings applied!');
+  showToast('Settings applied');
 });
 
 el.btnResetTrip.addEventListener('click', () => {
-  state.tripDistanceKm = 0;
+  state.tripKm = 0;
   state.maxSpeedKmh = 0;
-  state.tripStartTime = Date.now();
-  state.trailCoords = [state.currentPos];
-  el.tripDistance.textContent = '0.00 km';
-  el.maxSpeed.textContent = '0 km/h';
-  el.tripTimer.textContent = '00:00';
-  refreshTrailOnMap();
-  showToast('Trip stats & trail reset.');
+  state.trailCoords = [state.pos];
+  el.tripDistVal.textContent = '0.00 km';
+  el.maxSpeedVal.textContent = '0';
+  refreshTrailData();
+  showToast('Trip data cleared');
 });
 
-// Register PWA Service Worker (Web)
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
-  });
+  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
 }
 
-// Boot App
 initMap();
