@@ -27,9 +27,6 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Prepare Capacitor Android project
         run: |
           npm init -y
@@ -58,17 +55,27 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
+          import xml.etree.ElementTree as ET
+
           path = Path("android/app/src/main/AndroidManifest.xml")
-          text = path.read_text(encoding="utf-8")
-          perms = [
-              '    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />',
-              '    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />',
-              '    <uses-permission android:name="android.permission.WAKE_LOCK" />',
-          ]
-          missing = "\n".join(p for p in perms if p.strip() not in text)
-          if missing:
-              text = text.replace("<application", missing + "\n\n    <application", 1)
-              path.write_text(text, encoding="utf-8")
+          ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
+          tree = ET.parse(path)
+          root = tree.getroot()
+          android_name = "{http://schemas.android.com/apk/res/android}name"
+          existing = {
+              item.get(android_name)
+              for item in root.findall("uses-permission")
+          }
+          for permission in (
+              "android.permission.ACCESS_COARSE_LOCATION",
+              "android.permission.ACCESS_FINE_LOCATION",
+              "android.permission.WAKE_LOCK",
+          ):
+              if permission not in existing:
+                  node = ET.Element("uses-permission")
+                  node.set(android_name, permission)
+                  root.insert(0, node)
+          tree.write(path, encoding="utf-8", xml_declaration=True)
           PY
 
       - name: Build debug APK
