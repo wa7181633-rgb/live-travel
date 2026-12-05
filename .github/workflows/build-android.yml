@@ -4,11 +4,10 @@ on:
   push:
     branches:
       - main
-      - build/android-apk
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-android:
@@ -28,50 +27,48 @@ jobs:
           distribution: temurin
           java-version: 21
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: Prepare Capacitor Android project
         run: |
           npm init -y
           npm install @capacitor/core@^7 @capacitor/android@^7 @capacitor/cli@^7
           mkdir -p www/css www/js
-          cp index.html manifest.json icon.svg www/
+          cp index.html manifest.json sw.js icon.svg www/
           cp css/style.css www/css/
           cp js/app.js www/js/
           cat > capacitor.config.json <<'EOF'
           {
             "appId": "com.waleed.livetravel",
-            "appName": "Live Travel",
+            "appName": "Live Travel VI",
             "webDir": "www",
             "server": {
               "androidScheme": "https"
+            },
+            "android": {
+              "allowMixedContent": true
             }
           }
           EOF
           npx cap add android
           npx cap sync android
 
-      - name: Add Android location permissions
+      - name: Add Android GPS & WakeLock permissions
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          import xml.etree.ElementTree as ET
-
           path = Path("android/app/src/main/AndroidManifest.xml")
-          tree = ET.parse(path)
-          root = tree.getroot()
-          android = "{http://schemas.android.com/apk/res/android}"
-          existing = {
-              item.get(android + "name")
-              for item in root.findall("uses-permission")
-          }
-          for permission in (
-              "android.permission.ACCESS_COARSE_LOCATION",
-              "android.permission.ACCESS_FINE_LOCATION",
-          ):
-              if permission not in existing:
-                  node = ET.Element("uses-permission")
-                  node.set(android + "name", permission)
-                  root.insert(0, node)
-          tree.write(path, encoding="utf-8", xml_declaration=True)
+          text = path.read_text(encoding="utf-8")
+          perms = [
+              '    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />',
+              '    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />',
+              '    <uses-permission android:name="android.permission.WAKE_LOCK" />',
+          ]
+          missing = "\n".join(p for p in perms if p.strip() not in text)
+          if missing:
+              text = text.replace("<application", missing + "\n\n    <application", 1)
+              path.write_text(text, encoding="utf-8")
           PY
 
       - name: Build debug APK
@@ -80,10 +77,22 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: Upload APK
+      - name: Prepare APK file
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk LiveTravelVI-v2.0.apk
+
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: live-travel-android-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: LiveTravelVI-v2.0.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish Direct Download Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.0-apk
+          name: "Live Travel VI v2.0 (Android APK)"
+          body: "Download LiveTravelVI-v2.0.apk directly to your Android phone."
+          files: LiveTravelVI-v2.0.apk
+          make_latest: true
