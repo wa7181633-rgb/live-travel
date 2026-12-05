@@ -1,15 +1,15 @@
 {
-  "name": "Live Travel",
-  "short_name": "LiveTravel",
-  "description": "Real-time map and traffic for travel",
-  "start_url": "./",
+  "name": "Live Travel VI — 3D Live Map",
+  "short_name": "Live Travel VI",
+  "description": "GTA VI inspired 3D live travel, GPS navigation, and real-time traffic web & mobile app.",
+  "start_url": "./index.html",
   "display": "standalone",
-  "background_color": "#0f172a",
-  "theme_color": "#0f172a",
-  "orientation": "portrait-primary",
+  "background_color": "#090b14",
+  "theme_color": "#090b14",
+  "orientation": "any",
   "icons": [
     {
-      "src": "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🗺️</text></svg>",
+      "src": "icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"

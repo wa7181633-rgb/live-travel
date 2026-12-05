@@ -3,42 +3,159 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#0f172a" />
-  <meta name="description" content="Live Travel - Real-time map and traffic" />
+  <meta name="theme-color" content="#0b0d17" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>Live Travel</title>
+  <title>Live Travel 3D — GTA VI Style Live Map</title>
+
   <link rel="manifest" href="manifest.json" />
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <link rel="apple-touch-icon" href="icon.svg" />
+
+  <!-- MapLibre GL JS -->
+  <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
   <link rel="stylesheet" href="css/style.css" />
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🗺️</text></svg>" />
 </head>
-<body>
-  <div id="app">
-    <!-- Header / Search -->
-    <header class="top-bar">
-      <div class="search-box">
-        <input type="text" id="searchInput" placeholder="Search place..." autocomplete="off" />
-        <button id="searchBtn" aria-label="Search">🔍</button>
+<body class="theme-vice">
+  <!-- 3D Map Container -->
+  <div id="map"></div>
+
+  <!-- Top Bar HUD -->
+  <header class="hud-top">
+    <div class="brand-card glass">
+      <div class="status-dot" id="gps-dot"></div>
+      <div class="brand-info">
+        <span class="brand-title">LIVE TRAVEL <span class="accent">VI</span></span>
+        <span class="gps-status" id="gps-status">Initializing GPS...</span>
       </div>
-      <button id="locateBtn" class="icon-btn" title="My Location">📍</button>
-      <button id="themeBtn" class="icon-btn" title="Toggle Dark Mode">🌙</button>
-    </header>
-
-    <!-- Map -->
-    <div id="map"></div>
-
-    <!-- Bottom info panel -->
-    <div id="infoPanel" class="info-panel hidden">
-      <div id="infoContent"></div>
-      <button id="closeInfo">✕</button>
     </div>
 
-    <!-- Status / Offline indicator -->
-    <div id="status" class="status"></div>
+    <div class="search-box glass">
+      <input
+        type="text"
+        id="search-input"
+        placeholder="Search destination or tap map..."
+        autocomplete="off"
+      />
+      <button id="search-btn" title="Search" aria-label="Search">🔍</button>
+    </div>
+
+    <div class="top-actions">
+      <button class="icon-btn glass" id="btn-theme" title="Switch Theme">🌃</button>
+      <button class="icon-btn glass" id="btn-settings" title="Settings">⚙️</button>
+    </div>
+  </header>
+
+  <!-- Search Results Dropdown -->
+  <div id="search-results" class="search-results glass hidden"></div>
+
+  <!-- Active Route Banner -->
+  <div id="route-banner" class="route-banner glass hidden">
+    <div class="route-info">
+      <span class="route-label">WAYPOINT ACTIVE</span>
+      <div class="route-stats">
+        <span id="route-distance">-- km</span>
+        <span>•</span>
+        <span id="route-eta">-- min</span>
+      </div>
+    </div>
+    <button id="btn-clear-route" class="clear-route-btn">✕ Clear</button>
   </div>
 
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <!-- Mode Selector Pill (Walk / Bike / Car / Auto) -->
+  <div class="mode-bar glass">
+    <button class="mode-btn active" data-mode="auto" title="Auto Detect by Speed">⚡ Auto</button>
+    <button class="mode-btn" data-mode="walk" title="Walking Mode">🚶 Walk</button>
+    <button class="mode-btn" data-mode="bike" title="Bike Mode">🏍️ Bike</button>
+    <button class="mode-btn" data-mode="car" title="Car Mode">🏎️ Car</button>
+  </div>
+
+  <!-- Bottom Left: GTA VI Speedometer & Telemetry -->
+  <section class="hud-bottom-left glass">
+    <div class="speed-block">
+      <div class="speed-value" id="speed-value">0</div>
+      <div class="speed-unit">KM/H</div>
+    </div>
+    <div class="telemetry-divider"></div>
+    <div class="telemetry-grid">
+      <div class="tele-item">
+        <span class="tele-label">MODE</span>
+        <span class="tele-val" id="active-mode-label">🚶 WALK</span>
+      </div>
+      <div class="tele-item">
+        <span class="tele-label">HEADING</span>
+        <span class="tele-val" id="heading-val">N 0°</span>
+      </div>
+      <div class="tele-item">
+        <span class="tele-label">TRIP</span>
+        <span class="tele-val" id="trip-distance">0.00 km</span>
+      </div>
+      <div class="tele-item">
+        <span class="tele-label">TRAFFIC</span>
+        <span class="tele-val neon-green" id="traffic-count">LIVE</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Bottom Right: Floating Controls -->
+  <section class="hud-bottom-right">
+    <button class="fab-btn glass" id="btn-demo" title="Toggle Demo Ride">
+      <span class="fab-icon">▶</span>
+      <span class="fab-text" id="demo-label">Demo Ride</span>
+    </button>
+    <button class="fab-btn glass active" id="btn-follow" title="Follow Camera">
+      <span class="fab-icon">🎯</span>
+      <span class="fab-text">Follow</span>
+    </button>
+    <button class="fab-btn glass active" id="btn-3d" title="Toggle 3D Perspective">
+      <span class="fab-icon">🏙️</span>
+      <span class="fab-text">3D View</span>
+    </button>
+  </section>
+
+  <!-- Settings Modal -->
+  <div id="settings-modal" class="modal hidden">
+    <div class="modal-card glass">
+      <div class="modal-header">
+        <h2>⚙️ Live Travel Settings</h2>
+        <button id="btn-close-settings" class="close-btn">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="setting-row">
+          <label for="toggle-ambient-traffic">Ambient 3D Live Traffic Vehicles</label>
+          <input type="checkbox" id="toggle-ambient-traffic" checked />
+        </div>
+        <div class="setting-row">
+          <label for="toggle-3d-buildings">3D Extruded Buildings</label>
+          <input type="checkbox" id="toggle-3d-buildings" checked />
+        </div>
+        <div class="setting-group">
+          <label for="tomtom-key">Real-Time Traffic Flow Overlay (Optional TomTom API Key)</label>
+          <input
+            type="text"
+            id="tomtom-key"
+            placeholder="Paste free TomTom API key for live road congestion..."
+          />
+          <small>Leave blank to use built-in simulated live traffic around your route.</small>
+        </div>
+        <div class="setting-actions">
+          <button id="btn-save-settings" class="primary-btn">Save & Apply</button>
+          <button id="btn-reset-trip" class="secondary-btn">Reset Trip Stats</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden"></div>
+
   <script src="js/app.js"></script>
 </body>
 </html>
