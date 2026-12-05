@@ -1,0 +1,89 @@
+name: Build Live Travel Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - build/android-apk
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Prepare Capacitor Android project
+        run: |
+          npm init -y
+          npm install @capacitor/core@^7 @capacitor/android@^7 @capacitor/cli@^7
+          mkdir -p www/css www/js
+          cp index.html manifest.json icon.svg www/
+          cp css/style.css www/css/
+          cp js/app.js www/js/
+          cat > capacitor.config.json <<'EOF'
+          {
+            "appId": "com.waleed.livetravel",
+            "appName": "Live Travel",
+            "webDir": "www",
+            "server": {
+              "androidScheme": "https"
+            }
+          }
+          EOF
+          npx cap add android
+          npx cap sync android
+
+      - name: Add Android location permissions
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          path = Path("android/app/src/main/AndroidManifest.xml")
+          tree = ET.parse(path)
+          root = tree.getroot()
+          android = "{http://schemas.android.com/apk/res/android}"
+          existing = {
+              item.get(android + "name")
+              for item in root.findall("uses-permission")
+          }
+          for permission in (
+              "android.permission.ACCESS_COARSE_LOCATION",
+              "android.permission.ACCESS_FINE_LOCATION",
+          ):
+              if permission not in existing:
+                  node = ET.Element("uses-permission")
+                  node.set(android + "name", permission)
+                  root.insert(0, node)
+          tree.write(path, encoding="utf-8", xml_declaration=True)
+          PY
+
+      - name: Build debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-travel-android-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
